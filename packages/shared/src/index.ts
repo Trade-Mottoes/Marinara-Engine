@@ -10,6 +10,7 @@ export * from "./types/lorebook.js";
 export * from "./types/prompt.js";
 export * from "./types/connection.js";
 export * from "./types/agent.js";
+export * from "./types/author-notes.js";
 export * from "./types/game-state.js";
 export * from "./types/combat-encounter.js";
 export * from "./types/scene.js";
