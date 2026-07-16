@@ -956,7 +956,11 @@ export async function processLorebooks(
     semanticSimilarityBaseline?: number;
     /** Per-chat entry state overrides (from chat metadata). When provided, ephemeral
      *  countdown is tracked here instead of modifying the global entry row. */
-    entryStateOverrides?: Record<string, { ephemeral?: number | null; enabled?: boolean }>;
+    entryStateOverrides?: Record<string, { ephemeral?: number | null; enabled?: boolean; pinned?: boolean }>;
+    /** Scan per-chat-disabled entries anyway, so a preview can show what a disabled
+     *  entry *would* have matched. Only meaningful with `previewOnly` — passing it
+     *  on a generation scan would inject entries the user switched off. */
+    includeDisabled?: boolean;
     /** Per-chat timing state for sticky/cooldown/delay. */
     entryTimingStates?: Record<string, LorebookEntryTimingState>;
     /** Preview/debug scan: read timing state but do not return mutable timing updates. */
@@ -1016,20 +1020,28 @@ export async function processLorebooks(
   // reflect the per-chat remaining count rather than the global default.
   const overrides = options?.entryStateOverrides;
   if (overrides) {
+    // A preview may ask to scan disabled entries anyway so it can show what they
+    // would have matched. Never do this on a generation scan.
+    const includeDisabled = options?.includeDisabled === true && options?.previewOnly === true;
     allEntries = allEntries
       .filter((e) => {
         const ov = overrides[e.id];
         // If per-chat override explicitly disabled this entry, skip it
-        if (ov && ov.enabled === false) return false;
+        if (ov && ov.enabled === false && !includeDisabled) return false;
         return true;
       })
       .map((e) => {
         const ov = overrides[e.id];
-        if (ov && ov.ephemeral !== undefined) {
+        if (!ov) return e;
+        let next = e;
+        // Pinning is the per-chat equivalent of declaring the entry constant, so
+        // it activates without needing a keyword match.
+        if (ov.pinned === true) next = { ...next, constant: true };
+        if (ov.ephemeral !== undefined) {
           // Use per-chat ephemeral remaining instead of global value
-          return { ...e, ephemeral: ov.ephemeral };
+          next = { ...next, ephemeral: ov.ephemeral };
         }
-        return e;
+        return next;
       });
   }
 

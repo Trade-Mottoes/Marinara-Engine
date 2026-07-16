@@ -542,6 +542,9 @@ export interface ActiveLorebookEntry {
   matchedKeys?: string[];
   matchType?: "keyword" | "semantic" | "constant" | "sticky";
   semanticScore?: number;
+  /** Per-chat override state. Only returned by a live scan. */
+  pinned?: boolean;
+  disabled?: boolean;
 }
 
 export interface BudgetSkippedLorebookEntry {
@@ -568,11 +571,18 @@ export interface ActiveLorebookScan {
   totalEntries: number;
 }
 
-export function useActiveLorebookEntries(chatId: string | null, enabled = false) {
+/**
+ * @param live Scan now rather than replaying the cached snapshot of the last
+ *   generation. Required by callers that show per-chat pin/disable state, since
+ *   a pinned entry that did not activate last turn is absent from the snapshot.
+ */
+export function useActiveLorebookEntries(chatId: string | null, enabled = false, live = false) {
   return useQuery({
-    queryKey: lorebookKeys.active(chatId),
-    queryFn: () => api.get<ActiveLorebookScan>(`/lorebooks/scan/${chatId}`),
+    queryKey: [...lorebookKeys.active(chatId), { live }],
+    queryFn: () => api.get<ActiveLorebookScan>(`/lorebooks/scan/${chatId}${live ? "?live=1" : ""}`),
     enabled: !!chatId && enabled,
-    staleTime: 30_000,
+    // A live scan reflects pending overrides, so it must not be served stale
+    // after the user toggles a pin.
+    staleTime: live ? 0 : 30_000,
   });
 }

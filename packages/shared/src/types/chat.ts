@@ -375,9 +375,11 @@ export interface ChatMetadata {
   discordWebhookUrl?: string;
   /** When true, Noodle timeline refreshes may include this chat's recent messages as generation context. */
   noodleTimelineContextEnabled?: boolean;
-  /** Per-chat ephemeral / enabled overrides for lorebook entries (entryId → state).
-   *  Tracked per-chat so ephemeral countdown in one chat doesn't affect others. */
-  entryStateOverrides?: Record<string, { ephemeral?: number | null; enabled?: boolean }>;
+  /** Per-chat ephemeral / enabled / pinned overrides for lorebook entries (entryId → state).
+   *  Tracked per-chat so ephemeral countdown in one chat doesn't affect others.
+   *  `pinned` forces an entry active regardless of keyword matching, as though it
+   *  were declared constant — the per-chat counterpart of `enabled: false`. */
+  entryStateOverrides?: Record<string, { ephemeral?: number | null; enabled?: boolean; pinned?: boolean }>;
   /** Per-chat sticky/cooldown/delay runtime state for lorebook entries. */
   entryTimingStates?: Record<string, import("./lorebook.js").LorebookEntryTimingState>;
   /** Per-chat global lorebook token budget. Missing uses app default; 0 means unlimited. */

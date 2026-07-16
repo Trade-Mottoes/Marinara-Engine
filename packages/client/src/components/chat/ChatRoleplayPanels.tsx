@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, Loader2, MapPin, PenLine, Sparkles, X } from "lucide-react";
-import { useUpdateChatMetadata } from "../../hooks/use-chats";
+import {
+  AlertTriangle,
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Loader2,
+  MapPin,
+  PenLine,
+  Pin,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useChat, useUpdateChatMetadata } from "../../hooks/use-chats";
 import { type BudgetSkippedLorebookEntry, useActiveLorebookEntries } from "../../hooks/use-lorebooks";
+import { parseChatMetadata } from "../../lib/chat-display";
 import { cn } from "../../lib/utils";
 import { useUIStore } from "../../stores/ui.store";
 import {
@@ -56,8 +70,11 @@ function formatSemanticScore(score: number | null | undefined) {
 
 function ActiveLorebookEntryRow({
   entry,
+  onTogglePin,
+  onToggleDisable,
 }: {
   entry: {
+    id: string;
     name: string;
     keys: string[];
     content: string;
@@ -70,7 +87,11 @@ function ActiveLorebookEntryRow({
     matchedKeys?: string[];
     matchType?: "keyword" | "semantic" | "constant" | "sticky";
     semanticScore?: number;
+    pinned?: boolean;
+    disabled?: boolean;
   };
+  onTogglePin: () => void;
+  onToggleDisable: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const status = getLorebookEntryStatus(entry);
@@ -87,15 +108,28 @@ function ActiveLorebookEntryRow({
       className={cn(
         "cursor-pointer rounded-lg p-2 text-xs transition-colors",
         isSemanticMatch ? "border border-cyan-300/25 bg-cyan-400/10 hover:bg-cyan-400/15" : statusStyle.row,
+        entry.disabled && "opacity-40",
       )}
       onClick={() => setExpanded((prev) => !prev)}
     >
       <div className="flex items-center gap-2">
         <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", isSemanticMatch ? "bg-cyan-300" : statusStyle.dot)} />
-        <span className="truncate font-medium text-[var(--foreground)]/80">{entry.name}</span>
+        <span
+          className={cn(
+            "truncate font-medium text-[var(--foreground)]/80",
+            entry.disabled && "line-through decoration-[var(--muted-foreground)]",
+          )}
+        >
+          {entry.name}
+        </span>
         <span className={cn("shrink-0 rounded px-1 py-0.5 text-[0.5rem] font-semibold", statusStyle.badge)}>
           {statusStyle.label}
         </span>
+        {entry.pinned && (
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-violet-200 ring-1 ring-violet-400/25">
+            <Pin size="0.55rem" /> Pinned
+          </span>
+        )}
         {isSemanticMatch && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[0.5rem] font-semibold text-cyan-100 ring-1 ring-cyan-300/25">
             <Sparkles size="0.55rem" />
@@ -108,6 +142,38 @@ function ActiveLorebookEntryRow({
           </span>
         )}
         <span className="ml-auto shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">#{entry.order}</span>
+        <button
+          type="button"
+          className={cn(
+            "min-h-8 shrink-0 rounded px-1 hover:bg-white/10",
+            entry.pinned ? "text-violet-300" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            onTogglePin();
+          }}
+          aria-pressed={entry.pinned === true}
+          aria-label={entry.pinned ? `Unpin ${entry.name}` : `Pin ${entry.name} to every generation in this chat`}
+          title={entry.pinned ? "Unpin from this chat" : "Pin to this chat — always active, no keyword needed"}
+        >
+          <Pin size="0.7rem" />
+        </button>
+        <button
+          type="button"
+          className={cn(
+            "min-h-8 shrink-0 rounded px-1 hover:bg-white/10",
+            entry.disabled ? "text-red-300" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleDisable();
+          }}
+          aria-pressed={entry.disabled === true}
+          aria-label={entry.disabled ? `Re-enable ${entry.name}` : `Disable ${entry.name} for this chat`}
+          title={entry.disabled ? "Re-enable for this chat" : "Disable for this chat only"}
+        >
+          {entry.disabled ? <EyeOff size="0.7rem" /> : <Eye size="0.7rem" />}
+        </button>
         <button
           type="button"
           className="min-h-8 shrink-0 rounded px-1.5 text-[0.625rem] text-[var(--muted-foreground)] hover:bg-white/10 hover:text-[var(--foreground)]"
@@ -253,11 +319,34 @@ export function ActiveLorebookEntriesPanel({
   chatId: string;
   onClose: () => void;
 }) {
-  const { data, isLoading } = useActiveLorebookEntries(chatId, true);
+  // Live scan: this panel offers pin/disable controls, so it has to show what
+  // the *next* generation will include, not a replay of the last one.
+  const { data, isLoading } = useActiveLorebookEntries(chatId, true, true);
+  // Read metadata here rather than taking it as a prop: this panel is rendered
+  // via ActiveLorebookEntriesButton from ConversationView and GameSurface, none
+  // of which hold chatMeta, and threading it through would touch a lot of
+  // upstream call sites for no benefit.
+  const { data: chat } = useChat(chatId);
+  const updateMeta = useUpdateChatMetadata();
   const entries = data?.entries ?? [];
   const skippedEntries = data?.budgetSkippedEntries ?? [];
   const currentLocationEntries = entries.filter((entry) => entry.activationSources.includes("current_location"));
   const otherEntries = entries.filter((entry) => !entry.activationSources.includes("current_location"));
+
+  const setOverride = (entryId: string, patch: { pinned?: boolean; enabled?: boolean }) => {
+    const meta = parseChatMetadata(chat?.metadata);
+    const current: Record<string, { ephemeral?: number | null; enabled?: boolean; pinned?: boolean }> =
+      (meta.entryStateOverrides as Record<string, any>) ?? {};
+    const merged = { ...(current[entryId] ?? {}), ...patch };
+    // Drop keys back to their defaults rather than persisting a tombstone, so
+    // the override map stays a record of real user intent.
+    if (merged.pinned === false) delete merged.pinned;
+    if (merged.enabled === true) delete merged.enabled;
+    const next = { ...current };
+    if (Object.keys(merged).length === 0) delete next[entryId];
+    else next[entryId] = merged;
+    updateMeta.mutate({ id: chatId, entryStateOverrides: next });
+  };
 
   return (
     <>
@@ -296,7 +385,12 @@ export function ActiveLorebookEntriesPanel({
               </h4>
               <div className="space-y-1.5">
                 {currentLocationEntries.map((entry) => (
-                  <ActiveLorebookEntryRow key={entry.id} entry={entry} />
+                  <ActiveLorebookEntryRow
+                    key={entry.id}
+                    entry={entry}
+                    onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
+                    onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
+                  />
                 ))}
               </div>
             </section>
@@ -310,7 +404,12 @@ export function ActiveLorebookEntriesPanel({
               )}
               <div className="space-y-1.5">
                 {otherEntries.map((entry) => (
-                  <ActiveLorebookEntryRow key={entry.id} entry={entry} />
+                  <ActiveLorebookEntryRow
+                    key={entry.id}
+                    entry={entry}
+                    onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
+                    onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
+                  />
                 ))}
               </div>
             </section>

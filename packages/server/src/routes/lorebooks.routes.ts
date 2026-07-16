@@ -848,8 +848,14 @@ export async function lorebooksRoutes(app: FastifyInstance) {
 
   // ── Scan chat for activated entries ──
 
-  app.get<{ Params: { chatId: string } }>("/scan/:chatId", async (req, reply) => {
+  app.get<{ Params: { chatId: string }; Querystring: { live?: string } }>("/scan/:chatId", async (req, reply) => {
     const { chatId } = req.params;
+    // The cached snapshot below records what was injected into the *last*
+    // generation. A caller that needs to know what the *next* generation will
+    // include — because it surfaces per-chat pin/disable controls — must ask for
+    // a live scan, since a pinned entry that did not activate last time is
+    // absent from the snapshot entirely.
+    const liveScan = req.query.live === "1" || req.query.live === "true";
     const chatsStorage = createChatsStorage(app.db);
     const chatMessages = await chatsStorage.listMessages(chatId);
     // CONST entries activate regardless of message content, so the scan
@@ -902,7 +908,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       }
       return null;
     })();
-    if (latestGeneratedMessage) {
+    if (latestGeneratedMessage && !liveScan) {
       let cachedScan: CachedLorebookScan | null = null;
       try {
         const swipes = await chatsStorage.getSwipes(latestGeneratedMessage.id);
@@ -1022,7 +1028,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       typeof (chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) === "object"
         ? ((chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) as Record<
             string,
-            { ephemeral?: number | null; enabled?: boolean }
+            { ephemeral?: number | null; enabled?: boolean; pinned?: boolean }
           >)
         : undefined;
     const entryTimingStates =
@@ -1098,6 +1104,9 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       entryStateOverrides,
       entryTimingStates,
       previewOnly: true,
+      // A live scan drives the panel's pin/disable controls, so it must surface
+      // entries the user has switched off — greyed out rather than missing.
+      includeDisabled: liveScan,
       generationTriggers: scanGenerationTriggers,
       resolveContent: lorebookMacroResolvers?.resolveContent,
       random: previewRandom,
@@ -1135,6 +1144,11 @@ export async function lorebooksRoutes(app: FastifyInstance) {
         matchType: matchTypeById.get(String((e as Record<string, unknown>).id)),
         semanticScore: semanticScoreById.get(String((e as Record<string, unknown>).id)),
         activationSources: activationSourcesById.get(String((e as Record<string, unknown>).id)) ?? [],
+        // Per-chat override state. `constant` above is the entry's own stored
+        // flag, so a pinned entry stays distinguishable from a genuinely
+        // constant one.
+        pinned: entryStateOverrides?.[String((e as Record<string, unknown>).id)]?.pinned === true,
+        disabled: entryStateOverrides?.[String((e as Record<string, unknown>).id)]?.enabled === false,
       })),
       totalTokens: result.totalTokensEstimate,
       totalEntries: result.totalEntries,
