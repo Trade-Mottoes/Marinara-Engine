@@ -4859,6 +4859,49 @@ export async function generateRoutes(app: FastifyInstance) {
           finalPromptSent = initialProviderMessages;
           rememberMainPromptPreviewForAgents(initialProviderMessages);
 
+          // ── Debug: prompt dumper (opt-in diagnostic) ──
+          // Set MARINARA_DUMP_PROMPTS=1 to write each fully-assembled prompt to
+          // disk (override the directory with MARINARA_DUMP_DIR; default
+          // ~/marinara-debug/). Complementary to LOG_PRESET=prompt-connections,
+          // which tails live — this writes greppable, persistent JSON per prompt
+          // for forensic diffing across runs. Zero overhead when the flag is unset.
+          if (process.env.MARINARA_DUMP_PROMPTS) {
+            try {
+              const fs = await import("fs/promises");
+              const path = await import("path");
+              const os = await import("os");
+              const dumpDir = process.env.MARINARA_DUMP_DIR || path.join(os.homedir(), "marinara-debug");
+              await fs.mkdir(dumpDir, { recursive: true });
+              const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+              const file = path.join(dumpDir, `${stamp}-${input.chatId.slice(0, 8)}-${chatMode}.json`);
+              await fs.writeFile(
+                file,
+                JSON.stringify(
+                  {
+                    timestamp: new Date().toISOString(),
+                    chatId: input.chatId,
+                    chatMode,
+                    presetId: presetId ?? null,
+                    enableAgents: chatEnableAgents,
+                    activeAgentIds: chatActiveAgentIds,
+                    activeLorebookIds: chatActiveLorebookIds,
+                    authorNotes: (chatMeta.authorNotes as string | undefined) ?? null,
+                    authorNotesDepth: (chatMeta.authorNotesDepth as number | undefined) ?? null,
+                    messageCount: initialProviderMessages.length,
+                    effectiveMaxTokens: effectiveMaxTokensForSend,
+                    effectiveMaxContext,
+                    messages: initialProviderMessages,
+                  },
+                  null,
+                  2,
+                ),
+              );
+              logger.debug("Prompt dump written: %s", file);
+            } catch (err) {
+              logger.warn(err, "Prompt dump failed");
+            }
+          }
+
           // Reset per-character accumulators
           fullResponse = "";
           fullThinking = "";
