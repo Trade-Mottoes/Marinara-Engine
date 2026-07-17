@@ -8,15 +8,23 @@ import {
   EyeOff,
   Loader2,
   MapPin,
+  Pencil,
   PenLine,
   Pin,
+  RefreshCw,
   Sparkles,
   X,
 } from "lucide-react";
 import { useChat, useUpdateChatMetadata } from "../../hooks/use-chats";
-import { type BudgetSkippedLorebookEntry, useActiveLorebookEntries } from "../../hooks/use-lorebooks";
+import {
+  type ActiveLorebookEntry,
+  type BudgetSkippedLorebookEntry,
+  useActiveLorebookEntries,
+  useUpdateLorebookEntry,
+} from "../../hooks/use-lorebooks";
 import { parseChatMetadata } from "../../lib/chat-display";
 import { cn } from "../../lib/utils";
+import { Modal } from "../ui/Modal";
 import { useUIStore } from "../../stores/ui.store";
 import {
   ROLEPLAY_POPOVER_CLOSE_BUTTON,
@@ -72,6 +80,7 @@ function ActiveLorebookEntryRow({
   entry,
   onTogglePin,
   onToggleDisable,
+  onQuickEdit,
 }: {
   entry: {
     id: string;
@@ -92,6 +101,7 @@ function ActiveLorebookEntryRow({
   };
   onTogglePin: () => void;
   onToggleDisable: () => void;
+  onQuickEdit: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const status = getLorebookEntryStatus(entry);
@@ -173,6 +183,18 @@ function ActiveLorebookEntryRow({
           title={entry.disabled ? "Re-enable for this chat" : "Disable for this chat only"}
         >
           {entry.disabled ? <EyeOff size="0.7rem" /> : <Eye size="0.7rem" />}
+        </button>
+        <button
+          type="button"
+          className="min-h-8 shrink-0 rounded px-1 text-[var(--muted-foreground)] hover:bg-white/10 hover:text-[var(--foreground)]"
+          onClick={(event) => {
+            event.stopPropagation();
+            onQuickEdit();
+          }}
+          aria-label={`Quick-edit ${entry.name}`}
+          title="Quick-edit this entry's keys and content"
+        >
+          <Pencil size="0.7rem" />
         </button>
         <button
           type="button"
@@ -321,14 +343,32 @@ export function ActiveLorebookEntriesPanel({
 }) {
   // Live scan: this panel offers pin/disable controls, so it has to show what
   // the *next* generation will include, not a replay of the last one.
-  const { data, isLoading } = useActiveLorebookEntries(chatId, true, true);
+  const { data, isLoading, refetch, isFetching } = useActiveLorebookEntries(chatId, true, true);
   // Read metadata here rather than taking it as a prop: this panel is rendered
   // via ActiveLorebookEntriesButton from ConversationView and GameSurface, none
   // of which hold chatMeta, and threading it through would touch a lot of
   // upstream call sites for no benefit.
   const { data: chat } = useChat(chatId);
   const updateMeta = useUpdateChatMetadata();
-  const entries = data?.entries ?? [];
+  const [editingEntry, setEditingEntry] = useState<ActiveLorebookEntry | null>(null);
+
+  const rawEntries = data?.entries ?? [];
+  // Stable display order: the scanner returns entries in activation order, which
+  // shifts as the user toggles pins (each override reruns the live scan). Pin each
+  // entry's first-seen slot so rows don't jump under the cursor; reset on chat change.
+  const orderRef = useRef<{ chatId: string; positions: Map<string, number> }>({ chatId, positions: new Map() });
+  if (orderRef.current.chatId !== chatId) {
+    orderRef.current = { chatId, positions: new Map() };
+  }
+  for (const entry of rawEntries) {
+    if (!orderRef.current.positions.has(entry.id)) {
+      orderRef.current.positions.set(entry.id, orderRef.current.positions.size);
+    }
+  }
+  const positions = orderRef.current.positions;
+  const entries = [...rawEntries].sort(
+    (a, b) => (positions.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+  );
   const skippedEntries = data?.budgetSkippedEntries ?? [];
   const currentLocationEntries = entries.filter((entry) => entry.activationSources.includes("current_location"));
   const otherEntries = entries.filter((entry) => !entry.activationSources.includes("current_location"));
@@ -355,9 +395,19 @@ export function ActiveLorebookEntriesPanel({
         Active Context
         <button
           type="button"
+          onClick={() => void refetch()}
+          disabled={isFetching}
+          aria-label="Rescan active context"
+          title="Re-run the lorebook scan"
+          className="ml-auto -my-1 rounded p-1 text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)] disabled:opacity-50"
+        >
+          <RefreshCw size={ROLEPLAY_POPOVER_CLOSE_ICON_SIZE} className={cn(isFetching && "animate-spin")} />
+        </button>
+        <button
+          type="button"
           onClick={onClose}
           aria-label="Close active context"
-          className={cn(ROLEPLAY_POPOVER_CLOSE_BUTTON, "ml-auto -my-1")}
+          className={cn(ROLEPLAY_POPOVER_CLOSE_BUTTON, "-my-1")}
         >
           <X size={ROLEPLAY_POPOVER_CLOSE_ICON_SIZE} />
         </button>
@@ -390,6 +440,7 @@ export function ActiveLorebookEntriesPanel({
                     entry={entry}
                     onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
                     onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
+                    onQuickEdit={() => setEditingEntry(entry)}
                   />
                 ))}
               </div>
@@ -409,6 +460,7 @@ export function ActiveLorebookEntriesPanel({
                     entry={entry}
                     onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
                     onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
+                    onQuickEdit={() => setEditingEntry(entry)}
                   />
                 ))}
               </div>
@@ -416,7 +468,72 @@ export function ActiveLorebookEntriesPanel({
           )}
         </>
       )}
+      {editingEntry && <QuickEditEntryModal entry={editingEntry} onClose={() => setEditingEntry(null)} />}
     </>
+  );
+}
+
+function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookEntry; onClose: () => void }) {
+  const [content, setContent] = useState(entry.content);
+  const [keysStr, setKeysStr] = useState(entry.keys.join(", "));
+  const updateEntry = useUpdateLorebookEntry();
+
+  const save = () => {
+    updateEntry.mutate(
+      {
+        lorebookId: entry.lorebookId,
+        entryId: entry.id,
+        content,
+        keys: keysStr
+          .split(",")
+          .map((key) => key.trim())
+          .filter(Boolean),
+      },
+      // The mutation invalidates lorebookKeys.active(), which reruns this panel's
+      // live scan — the edit shows up without a manual refresh.
+      { onSuccess: onClose },
+    );
+  };
+
+  const inputClass =
+    "rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1.5 text-xs text-[var(--foreground)] outline-none transition-colors focus:ring-2 focus:ring-[var(--ring)]";
+
+  return (
+    <Modal open onClose={onClose} title={`Edit: ${entry.name}`}>
+      <div className="flex flex-col gap-3">
+        <p className="text-[0.625rem] text-[var(--muted-foreground)]">In {entry.lorebookName}</p>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="text-[var(--muted-foreground)]">Keys (comma-separated)</span>
+          <input value={keysStr} onChange={(event) => setKeysStr(event.target.value)} className={inputClass} />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="text-[var(--muted-foreground)]">Content</span>
+          <textarea
+            value={content}
+            onChange={(event) => setContent(event.target.value)}
+            rows={8}
+            className={cn(inputClass, "resize-y")}
+          />
+        </label>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md px-3 py-1.5 text-xs text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={save}
+            disabled={updateEntry.isPending}
+            className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {updateEntry.isPending ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
