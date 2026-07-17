@@ -25,7 +25,13 @@ export async function mergeConversationCharacterMemories({
   timeZone?: string;
 }): Promise<string | null> {
   const memoryLines: string[] = [];
-  const today = getZonedDayBounds(new Date(), timeZone).start;
+  // Keep memories from the last MEMORY_WINDOW_DAYS calendar days (timezone-aware),
+  // not just the current one. The old "since midnight today" cutoff dropped a
+  // scene memory created at 11pm the instant the clock passed midnight, so
+  // characters appeared to forget the prior evening's scenes overnight. The
+  // dayOffset keeps this DST-safe rather than subtracting a fixed 24h.
+  const MEMORY_WINDOW_DAYS = 2;
+  const windowStart = getZonedDayBounds(new Date(), timeZone, -(MEMORY_WINDOW_DAYS - 1)).start;
 
   for (const characterId of characterIds) {
     const charRow = await chars.getById(characterId);
@@ -43,7 +49,7 @@ export async function mergeConversationCharacterMemories({
     const memories: CharacterMemory[] = charData.extensions?.characterMemories ?? [];
     if (memories.length === 0) continue;
 
-    const validMemories = memories.filter((memory) => new Date(memory.createdAt) >= today);
+    const validMemories = memories.filter((memory) => new Date(memory.createdAt) >= windowStart);
 
     for (const memory of validMemories) {
       memoryLines.push(`Memory from ${escapeXmlText(memory.from)}: ${escapeXmlText(memory.summary)}`);
