@@ -18,6 +18,7 @@ import { createLLMProvider } from "../services/llm/provider-registry.js";
 import { withConnectionFallbackProvider } from "../services/llm/connection-fallback-provider.js";
 import type { GenerationFallbackNotifier } from "../services/generation/fallback-notification.js";
 import { createReplyFallbackNotifier } from "./generate/fallback-notification.js";
+import { resolveChatSummaryConnection } from "../services/chat-summary/connection-resolution.js";
 import { stripConversationPromptTimestamps } from "../services/conversation/transcript-sanitize.js";
 import { DATA_DIR } from "../utils/data-dir.js";
 import type { ChatCompletionResult, ChatMessage } from "../services/llm/base-provider.js";
@@ -423,9 +424,42 @@ export async function sceneRoutes(app: FastifyInstance) {
     // origin fresh, since this snapshot is stale by the time the LLM returns.
     const sceneOriginChat = await chats.getById(originChatId);
 
-    // Resolve connection
-    const { conn, baseUrl } = await resolveConnection(connections, connectionId, sceneChat.connectionId);
-    const provider = await createSceneProvider(conn, baseUrl, createReplyFallbackNotifier(reply));
+    // Resolve the connection like every other summary task, instead of just
+    // inheriting the scene chat's creative-roleplay connection: per-call
+    // override → chat's summaryConnectionId → default-for-agents → the scene
+    // chat's connection, with sidecar-sentinel and image/video guards. Scene
+    // conclusion is utility summarisation, so this deliberately routes through
+    // resolveChatSummaryConnection (agents fallback) rather than a raw
+    // createSceneProvider (main-chat fallback) — a user who set "default for
+    // all agents" to a small/local model now has it honoured here too, and a
+    // sidecar-backed agent no longer 500s with "API connection not found".
+    const resolvedSummaryConnection = await resolveChatSummaryConnection({
+      chatConnectionId: sceneChat.connectionId,
+      chatMetadata: { ...sceneMeta, summaryConnectionId: connectionId ?? sceneMeta.summaryConnectionId },
+      connections,
+      resolveBaseUrl: resolveSceneConnectionBaseUrl,
+    });
+    if (!resolvedSummaryConnection.ok) {
+      if (resolvedSummaryConnection.warnings.length > 0) {
+        logger.warn(
+          { sceneChatId, warnings: resolvedSummaryConnection.warnings },
+          "[scene] Could not resolve scene summary connection",
+        );
+      }
+      return reply.status(400).send({ error: resolvedSummaryConnection.error });
+    }
+    if (resolvedSummaryConnection.warnings.length > 0) {
+      logger.warn(
+        {
+          sceneChatId,
+          connectionId: resolvedSummaryConnection.connectionId,
+          source: resolvedSummaryConnection.source,
+          warnings: resolvedSummaryConnection.warnings,
+        },
+        "[scene] Resolved scene summary connection after fallback",
+      );
+    }
+    const { provider, model } = resolvedSummaryConnection;
 
     // Build context — the scene chat inherits its personaId from the origin;
     // the game guard has to come from the origin since scene chats are "roleplay"
@@ -484,21 +518,18 @@ export async function sceneRoutes(app: FastifyInstance) {
     const summaryMaxTokens = provider.maxTokensOverrideValue ?? 1024;
     try {
       result = await provider.chatComplete(summaryPrompt, {
-        model: conn.model,
+        model,
         temperature: 0.8,
         maxTokens: summaryMaxTokens,
       });
     } catch (error) {
-      logger.error(
-        { err: error, sceneChatId, provider: conn.provider, model: conn.model },
-        "[scene] Failed to generate scene summary",
-      );
+      logger.error({ err: error, sceneChatId, model }, "[scene] Failed to generate scene summary");
       return reply.status(502).send({ error: `Scene summary failed: ${getErrorMessage(error)}` });
     }
 
     const summary = (result.content ?? "").trim();
     if (!summary) {
-      logger.warn({ sceneChatId, provider: conn.provider, model: conn.model }, "[scene] Scene summary was empty");
+      logger.warn({ sceneChatId, model }, "[scene] Scene summary was empty");
       return reply.status(502).send({ error: "Scene summary failed: the model returned an empty response." });
     }
 
