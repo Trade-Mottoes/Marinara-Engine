@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Identity guard for the Marinara-Engine fork.
+#
+# origin (Trade-Mottoes/Marinara-Engine) is a public fork maintained under an
+# anonymous identity. A commit authored with a personal address deanonymises it
+# the moment it is pushed, and rewriting history afterwards does not un-publish
+# it — GitHub keeps unreachable objects reachable by SHA, and forks/caches keep
+# their own copies. So this blocks at commit time, which is the last point where
+# the mistake is free to fix.
+#
+# Source of truth: scripts/hooks/pre-commit (untracked here, backed up on the
+# fork/tooling branch). `git clone` does not copy .git/hooks, which is exactly
+# how the original guard was lost in the June 2026 machine migration — reinstall
+# after any fresh clone with:
+#
+#   ./scripts/install-hooks.sh
+#
+# Bypass deliberately with `git commit --no-verify` if you ever genuinely need to.
+
+set -euo pipefail
+
+EXPECTED_EMAIL="trade-mottoes-1g@icloud.com"
+EXPECTED_NAME="Trade-Mottoes"
+
+# `git var` reports the identity that will actually be recorded: local config,
+# global fallback, and GIT_AUTHOR_*/GIT_COMMITTER_* environment overrides alike.
+# Reading `git config user.email` would miss the env-override case.
+ident_of() { git var "$1" 2>/dev/null || true; }
+
+fail() {
+  cat >&2 <<EOF
+
+  ✖ COMMIT BLOCKED — wrong identity for this fork
+
+    $1
+
+    expected  $EXPECTED_NAME <$EXPECTED_EMAIL>
+
+  This fork is public and anonymous. Fix with:
+
+    git config --local user.name  "$EXPECTED_NAME"
+    git config --local user.email "$EXPECTED_EMAIL"
+
+EOF
+  exit 1
+}
+
+for role in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+  ident="$(ident_of "$role")"
+  label="${role%_IDENT}"
+
+  if [[ -z "$ident" ]]; then
+    fail "$label identity could not be resolved by git."
+  fi
+
+  # "Name <email> 1752000000 +0100" -> name / email
+  email="${ident##*<}"
+  email="${email%%>*}"
+  name="${ident%% <*}"
+
+  [[ "$email" == "$EXPECTED_EMAIL" ]] || fail "$label email is <$email>"
+  [[ "$name" == "$EXPECTED_NAME" ]] || fail "$label name is \"$name\""
+done

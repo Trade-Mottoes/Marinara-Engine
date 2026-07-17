@@ -36,6 +36,13 @@ fi
 cp -p "$MAIN_WORKTREE/scripts/rebuild-integrations.sh"  "$TOOLING_WORKTREE/scripts/"
 cp -p "$MAIN_WORKTREE/scripts/snapshot-data.sh"         "$TOOLING_WORKTREE/scripts/"
 cp -p "$MAIN_WORKTREE/scripts/publish-tooling.sh"       "$TOOLING_WORKTREE/scripts/"
+cp -p "$MAIN_WORKTREE/scripts/install-hooks.sh"         "$TOOLING_WORKTREE/scripts/"
+
+# Hooks live here because `git clone` does not copy .git/hooks — the identity
+# guard was lost in the June 2026 migration precisely because it existed only
+# in .git/hooks and was backed up nowhere.
+mkdir -p "$TOOLING_WORKTREE/scripts/hooks"
+cp -p "$MAIN_WORKTREE/scripts/hooks/pre-commit"         "$TOOLING_WORKTREE/scripts/hooks/"
 
 mkdir -p "$TOOLING_WORKTREE/claude/test-fixtures"
 cp -p "$MAIN_WORKTREE/claude/session-handover.md"        "$TOOLING_WORKTREE/claude/"
