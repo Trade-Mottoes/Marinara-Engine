@@ -25,11 +25,15 @@ import {
 } from "@marinara-engine/shared";
 import {
   BookOpen,
+  Eye,
+  EyeOff,
   FileText,
   Image,
   Loader2,
   MapPin,
+  Pencil,
   PenLine,
+  Pin,
   ScrollText,
   Settings2,
   ChevronUp,
@@ -48,7 +52,9 @@ import { useUIStore } from "../../stores/ui.store";
 import { useChatStore } from "../../stores/chat.store";
 import { useGameStateStore } from "../../stores/game-state.store";
 import { useThrottledStreamBuffer } from "../../hooks/use-throttled-stream-buffer";
-import { useActiveLorebookEntries, useLorebooks } from "../../hooks/use-lorebooks";
+import { type ActiveLorebookEntry, useActiveLorebookEntries, useLorebooks } from "../../hooks/use-lorebooks";
+import { useUpdateChatMetadata } from "../../hooks/use-chats";
+import { QuickEditEntryModal } from "./ChatRoleplayPanels";
 import { usePresetFull, usePresets } from "../../hooks/use-presets";
 import { ChatMessage } from "./ChatMessage";
 import { ChatInput } from "./ChatInput";
@@ -467,10 +473,27 @@ function ActiveContextLinksButton({
   const compact = useUIStore((s) => s.centerCompact);
   const { data: lorebooks } = useLorebooks();
   const { data: presets } = usePresets();
+  const updateMeta = useUpdateChatMetadata();
+  const [editingEntry, setEditingEntry] = useState<ActiveLorebookEntry | null>(null);
+  // Live scan: this panel now offers pin/disable, so it must reflect pending
+  // overrides and return their state, not a replay of the last generation.
   const { data: activeLorebookScan, isLoading: activeLorebookScanLoading } = useActiveLorebookEntries(
     chat?.id ?? null,
     open && !!chat?.id,
+    true,
   );
+
+  const setEntryOverride = (entryId: string, patch: { pinned?: boolean; enabled?: boolean }) => {
+    const current: Record<string, { ephemeral?: number | null; enabled?: boolean; pinned?: boolean }> =
+      (chatMeta.entryStateOverrides as Record<string, any>) ?? {};
+    const merged = { ...(current[entryId] ?? {}), ...patch };
+    if (merged.pinned === false) delete merged.pinned;
+    if (merged.enabled === true) delete merged.enabled;
+    const next = { ...current };
+    if (Object.keys(merged).length === 0) delete next[entryId];
+    else next[entryId] = merged;
+    if (chat?.id) updateMeta.mutate({ id: chat.id, entryStateOverrides: next });
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -624,22 +647,80 @@ function ActiveContextLinksButton({
                     return (
                       <div
                         key={entry.id}
-                        className={cn(entryClassName, "border", statusStyle.row)}
+                        className={cn(entryClassName, "border", statusStyle.row, entry.disabled && "opacity-40")}
                         title={entry.content || entry.name}
                       >
                         <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusStyle.dot)} />
-                        <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate",
+                            entry.disabled && "line-through decoration-[var(--muted-foreground)]",
+                          )}
+                        >
+                          {entry.name}
+                        </span>
                         <span
                           className={cn("shrink-0 rounded px-1 py-0.5 text-[0.5rem] font-semibold", statusStyle.badge)}
                         >
                           {statusStyle.label}
                         </span>
+                        {entry.pinned && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-violet-200 ring-1 ring-violet-400/25">
+                            <Pin size="0.5rem" /> Pinned
+                          </span>
+                        )}
                         {entry.activationSources.includes("current_location") && (
                           <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-sky-200">
                             <MapPin size="0.5rem" /> Location
                           </span>
                         )}
                         <span className="shrink-0 text-foreground/40">#{entry.order}</span>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setEntryOverride(entry.id, { pinned: !entry.pinned });
+                          }}
+                          aria-pressed={entry.pinned === true}
+                          aria-label={
+                            entry.pinned ? `Unpin ${entry.name}` : `Pin ${entry.name} to every generation in this chat`
+                          }
+                          title={entry.pinned ? "Unpin from this chat" : "Pin to this chat — always active, no keyword needed"}
+                          className={cn(
+                            "shrink-0 rounded p-0.5 hover:bg-white/10",
+                            entry.pinned ? "text-violet-300" : "text-foreground/40 hover:text-foreground/80",
+                          )}
+                        >
+                          <Pin size="0.6875rem" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setEntryOverride(entry.id, { enabled: entry.disabled === true });
+                          }}
+                          aria-pressed={entry.disabled === true}
+                          aria-label={entry.disabled ? `Re-enable ${entry.name}` : `Disable ${entry.name} for this chat`}
+                          title={entry.disabled ? "Re-enable for this chat" : "Disable for this chat only"}
+                          className={cn(
+                            "shrink-0 rounded p-0.5 hover:bg-white/10",
+                            entry.disabled ? "text-red-300" : "text-foreground/40 hover:text-foreground/80",
+                          )}
+                        >
+                          {entry.disabled ? <EyeOff size="0.6875rem" /> : <Eye size="0.6875rem" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setEditingEntry(entry);
+                          }}
+                          aria-label={`Quick-edit ${entry.name}`}
+                          title="Quick-edit this entry's keys and content"
+                          className="shrink-0 rounded p-0.5 text-foreground/40 hover:bg-white/10 hover:text-foreground/80"
+                        >
+                          <Pencil size="0.6875rem" />
+                        </button>
                       </div>
                     );
                   })}
@@ -724,6 +805,7 @@ function ActiveContextLinksButton({
             {activeContextContent}
           </div>
         ))}
+      {editingEntry && <QuickEditEntryModal entry={editingEntry} onClose={() => setEditingEntry(null)} />}
     </div>
   );
 }

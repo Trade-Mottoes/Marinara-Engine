@@ -473,7 +473,7 @@ export function ActiveLorebookEntriesPanel({
   );
 }
 
-function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookEntry; onClose: () => void }) {
+export function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookEntry; onClose: () => void }) {
   const [content, setContent] = useState(entry.content);
   const [keysStr, setKeysStr] = useState(entry.keys.join(", "));
   const updateEntry = useUpdateLorebookEntry();
