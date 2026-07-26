@@ -218,7 +218,23 @@ export function resolveGeminiThinkingConfig(
   if (options.reasoningEffort === "none") {
     return supportsGeminiThinkingDisable(model) ? { thinkingBudget: 0, includeThoughts: false } : undefined;
   }
-  if (!options.enableThinking && !options.reasoningEffort) return undefined;
+  if (!options.enableThinking && !options.reasoningEffort) {
+    // Fork behaviour (2026-07): nothing was asked for, so hold thinking off
+    // where the model allows it.
+    //
+    // Gemini thinks by default and bills those tokens against maxOutputTokens,
+    // so leaving this unset means a chat with no reasoning settings configured
+    // can silently spend most of its budget before producing a single visible
+    // token — the reply then truncates for no apparent reason. Upstream leaves
+    // it unset (provider default); this fork treats maxTokens as meaning output
+    // tokens.
+    //
+    // Only where disabling is actually supported. Gemini 2.5 Pro rejects
+    // thinkingBudget 0, and Gemini 3 is reasoning-mandatory — capping it at the
+    // "low" floor would be a quality decision the caller never asked for, so
+    // both keep the provider default.
+    return supportsGeminiThinkingDisable(model) ? { thinkingBudget: 0, includeThoughts: false } : undefined;
+  }
 
   if (/gemini-3/i.test(model)) {
     const levelMap = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" } as const;

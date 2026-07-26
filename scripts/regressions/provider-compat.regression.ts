@@ -274,6 +274,39 @@ assert.equal(
   undefined,
   "reasoning-mandatory Gemini 3 models must not receive an unsupported off value",
 );
+
+// ── Fork behaviour: no reasoning settings at all ──
+// Gemini thinks by default and charges it to maxOutputTokens, so an unset
+// config silently eats the reply budget. Where the model supports disabling we
+// send the off config; where it does not we must still send nothing.
+assert.deepEqual(
+  resolveGeminiThinkingConfig("gemini-2.5-flash", {}, 4096),
+  { thinkingBudget: 0, includeThoughts: false },
+  "no reasoning settings must disable thinking on models that support it",
+);
+assert.deepEqual(
+  resolveGeminiThinkingConfig("gemini-2.5-flash-lite", {}, 4096),
+  { thinkingBudget: 0, includeThoughts: false },
+  "flash-lite supports disabling too",
+);
+assert.equal(
+  resolveGeminiThinkingConfig("gemini-2.5-pro", {}, 4096),
+  undefined,
+  "2.5 Pro rejects thinkingBudget 0 — must stay on the provider default",
+);
+assert.equal(
+  resolveGeminiThinkingConfig("gemini-3.5-flash", {}, 4096),
+  undefined,
+  "Gemini 3 is reasoning-mandatory — do not cap it to the floor uninvited",
+);
+// An explicit request must still win over the default-off behaviour.
+// maxOutputTokens 8192 reserves 4096 for visible text, so the 8192 default
+// budget caps to 4096.
+assert.deepEqual(
+  resolveGeminiThinkingConfig("gemini-2.5-flash", { enableThinking: true }, 8192),
+  { thinkingBudget: 4096, includeThoughts: true },
+  "explicitly enabled thinking must not be disabled by the default-off path",
+);
 assert.equal(supportsAnthropicThinkingDisable("claude-sonnet-5"), true);
 assert.equal(supportsAnthropicThinkingDisable("claude-fable-5"), false);
 
