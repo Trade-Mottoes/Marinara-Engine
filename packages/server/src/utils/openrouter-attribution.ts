@@ -1,5 +1,8 @@
-export const OPENROUTER_APP_REFERER = "https://github.com/Pasta-Devs/Marinara-Engine";
-export const OPENROUTER_APP_TITLE = "Marinara Engine";
+// Fork cut (2026-07): attribute this fork's OpenRouter traffic to this fork,
+// not to upstream. Sending upstream's referer would credit our usage to them
+// on OpenRouter's app leaderboards.
+export const OPENROUTER_APP_REFERER = "https://github.com/Trade-Mottoes/Marinara-Engine";
+export const OPENROUTER_APP_TITLE = "Marinara Engine (Trade-Mottoes fork)";
 export const OPENROUTER_APP_CATEGORIES = "roleplay,game";
 
 export function isOpenRouterApiUrl(value: string | URL): boolean {

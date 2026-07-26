@@ -32,7 +32,11 @@ const execFileAsync = promisify(execFile);
  * Must be a public https host — safeFetch blocks loopback/private/reserved
  * addresses, so a LAN mirror is intentionally refused.
  */
-const DEFAULT_BASE_URL = "https://raw.githubusercontent.com/Pasta-Devs/Marinara-Engine/docs-i18n";
+// Fork cut (2026-07): this fork is English-only and does not publish a
+// docs-i18n branch. Defaulting to upstream's branch would fetch their
+// translations of docs that have since diverged from ours. Left empty so the
+// feature is inert unless a host explicitly sets DOCS_I18N_BASE_URL.
+const DEFAULT_BASE_URL = "";
 
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -86,6 +90,13 @@ export function isDocsPackInstalled(code: string): boolean {
 function docsPackBaseUrl(): string {
   const configured = process.env.DOCS_I18N_BASE_URL?.trim();
   const base = configured || DEFAULT_BASE_URL;
+  if (!base) {
+    // Fail with a readable message rather than letting an empty base produce a
+    // malformed URL several layers down.
+    throw new Error(
+      "Documentation language packs are not configured on this fork. Set DOCS_I18N_BASE_URL to a public https base URL to enable them.",
+    );
+  }
   return base.replace(/\/+$/, "");
 }
 

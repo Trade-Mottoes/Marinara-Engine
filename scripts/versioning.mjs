@@ -6,7 +6,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "..");
 
 const README_RELEASE_LINE =
-  "Current stable release: **[v%s](https://github.com/Pasta-Devs/Marinara-Engine/releases/tag/v%s)**.";
+  "Current stable release: **[v%s](https://github.com/Trade-Mottoes/Marinara-Engine/releases/tag/v%s)**.";
 
 function format(template, ...values) {
   let next = template;
@@ -98,7 +98,7 @@ function updateAndroidBuildGradle(content, version, androidVersionCode) {
 function updateReadme(content, version) {
   return replaceOrThrow(
     content,
-    /Current stable release: \*\*\[v[^\]]+\]\(https:\/\/github\.com\/Pasta-Devs\/Marinara-Engine\/releases\/tag\/v[^)]+\)\*\*\./,
+    /Current stable release: \*\*\[v[^\]]+\]\(https:\/\/github\.com\/Trade-Mottoes\/Marinara-Engine\/releases\/tag\/v[^)]+\)\*\*\./,
     format(README_RELEASE_LINE, version, version),
     "README latest release line",
   );

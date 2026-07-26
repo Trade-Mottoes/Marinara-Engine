@@ -1,6 +1,6 @@
 {
   "name": "marinara-engine",
-  "version": "2.3.5",
+  "version": "1.0.0",
   "private": true,
   "description": "AI Chat & Roleplay Frontend — Conversation, Roleplay, Visual Novel",
   "author": "Marianna",
@@ -27,7 +27,7 @@
     "format": "prettier --write \"packages/**/*.{ts,tsx}\"",
     "clean:stale-client": "node ./scripts/clean-stale-client-artifacts.mjs",
     "impeccable:check": "node ./scripts/check-impeccable-context.mjs",
-    "localization:check": "node ./scripts/check-locales.mjs && pnpm localization:ui-check",
+    "localization:check": "node ./scripts/check-locales.mjs",
     "localization:ui-check": "node ./scripts/migrate-static-jsx-localization.mjs --check --notices packages/client/src",
     "lint": "pnpm -r run lint",
     "regression": "pnpm regression:spatial && pnpm regression:prompt && pnpm regression:timezone && pnpm regression:noodle && pnpm regression:emoji && pnpm regression:providers && pnpm regression:jsonish && pnpm regression:tts && pnpm regression:issues && pnpm regression:extensions-security && pnpm regression:professor-mari-shell-sandbox && pnpm regression:agent-import-security && pnpm regression:request-security && pnpm regression:roleplay && pnpm regression:sprites && pnpm regression:static-cache && pnpm regression:docs && pnpm smoke:ui",

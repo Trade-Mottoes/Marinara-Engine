@@ -168,7 +168,7 @@ function ActiveLorebookEntryRow({
         )}
         {isCurrentLocation && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-sky-200 ring-1 ring-sky-400/25">
-            <MapPin size="0.55rem" /> {localizeUi("ui.noodle.noodleprofilesurface.location")}</span>
+            <MapPin size="0.55rem" /> {localizeUi("fork.activeContext.locationBadge")}</span>
         )}
         <span className="ml-auto shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">#{entry.order}</span>
         <button
@@ -233,7 +233,7 @@ function ActiveLorebookEntryRow({
         {entry.activationSources.map((source) => formatActivationSource(source, localizeUi)).join(", ")}
       </p>
       {entry.keys.length > 0 && (
-        <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">{localizeUi("ui.characters.lorebooktab.keys")} {entry.keys.slice(0, 5).join(", ")}
+        <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">{localizeUi("fork.activeContext.entryKeysLabel")} {entry.keys.slice(0, 5).join(", ")}
           {entry.keys.length > 5 && ` +${entry.keys.length - 5}`}
         </p>
       )}
@@ -323,7 +323,7 @@ function BudgetSkippedEntryRow({ entry }: { entry: BudgetSkippedLorebookEntry })
           <p>{localizeUi("ui.chat.activelorebookentryrow.matched")} {entry.matchedKeys.length > 0 ? entry.matchedKeys.slice(0, 5).join(", ") :localizeUi("ui.chat.budgetskippedentryrow.noKeyRecorded")}</p>
           {isSemanticMatch && <p>{localizeUi("ui.chat.budgetskippedentryrow.semanticVectorScore")}{" "}
             {semanticScoreLabel ?? localizeUi("chat.activeContext.matched")}</p>}
-          <p>{localizeUi("ui.chat.budgetskippedentryrow.entryEstimate")}{entry.estimatedTokens.toLocaleString()} {localizeUi("ui.agents.agenteditor.tokens")}</p>
+          <p>{localizeUi("ui.chat.budgetskippedentryrow.entryEstimate")}{entry.estimatedTokens.toLocaleString()} {localizeUi("fork.activeContext.tokensSuffix")}</p>
           <p>{localizeUi("ui.chat.budgetskippedentryrow.budgetUsedBeforeEntry")}{" "}
             {formatBudgetCap(entry, localizeUi)}</p>
         </div>
@@ -577,7 +577,7 @@ export function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookE
             disabled={updateEntry.isPending}
             className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {updateEntry.isPending ?localizeUi("ui.noodle.stageprofileform.saving") :localizeUi("ui.noodle.noodlehome.save")}
+            {updateEntry.isPending ?localizeUi("fork.quickEditEntry.saving") :localizeUi("fork.quickEditEntry.save")}
           </button>
         </div>
       </div>

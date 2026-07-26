@@ -7,7 +7,9 @@ import { useTranslation as useUiTranslation } from "react-i18next";
 
 export const WHATS_NEW_SEEN_VERSION_KEY = "marinara:whats-new:seen-version";
 
-const RELEASES_URL = "https://github.com/Pasta-Devs/Marinara-Engine/releases";
+// Fork cut (2026-07): point at this fork's releases. Upstream's releases page
+// describes code we no longer take.
+const RELEASES_URL = "https://github.com/Trade-Mottoes/Marinara-Engine/releases";
 
 type ReleaseHighlight = {
   label: string;
@@ -27,6 +29,15 @@ type ReleaseAnnouncement = {
 // Add each release here before its version ships. Versions without a tailored
 // entry still get a one-time update notice and a link to their full release.
 const RELEASE_ANNOUNCEMENTS: Record<string, ReleaseAnnouncement> = {
+  // Fork cut (2026-07). Entries below 1.0.0 are upstream's and are kept as
+  // provenance for the code we inherited — they can no longer fire, since this
+  // fork's version line restarts here.
+  "1.0.0": {
+    headline: "Independent line.",
+    intro:
+      "This build is the first on the fork's own version line. It carries everything from upstream Marinara Engine up to 26 July 2026, plus this fork's Author's Notes entries, per-chat World Info overrides, the scene-conclude preview dialog, and prompt-dump diagnostics. Upstream is no longer tracked automatically — useful work is reviewed and lifted deliberately. In-app updates are off; update with git.",
+    highlights: [],
+  },
   "2.3.5": {
     headline: "More control, polished down to the card.",
     intro:

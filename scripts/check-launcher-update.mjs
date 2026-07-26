@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const LATEST_RELEASE_URL = "https://github.com/Pasta-Devs/Marinara-Engine/releases/latest";
+export const LATEST_RELEASE_URL = "https://github.com/Trade-Mottoes/Marinara-Engine/releases/latest";
 
 export function normalizeStableVersion(value) {
   const match = String(value).trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/);
@@ -27,7 +27,7 @@ export function getVersionFromReleaseUrl(value) {
     const url = new URL(value);
     if (url.origin !== "https://github.com") return null;
     const match = url.pathname.match(
-      /^\/Pasta-Devs\/Marinara-Engine\/releases\/tag\/(v?\d+\.\d+\.\d+)\/?$/,
+      /^\/Trade-Mottoes\/Marinara-Engine\/releases\/tag\/(v?\d+\.\d+\.\d+)\/?$/,
     );
     return match?.[1]?.replace(/^v/, "") ?? null;
   } catch {

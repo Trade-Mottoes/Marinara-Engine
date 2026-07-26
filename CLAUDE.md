@@ -2,6 +2,24 @@
 
 This file is a thin maintainer note for contributors using Claude. Canonical workflow, validation, and release guidance lives in `CONTRIBUTING.md`.
 
+## This is an independent fork
+
+As of the 2026-07 cut, this repository no longer tracks `Pasta-Devs/Marinara-Engine`. It is
+maintained on its own line and harvests upstream work selectively rather than rebasing onto it.
+`claude/fork-cut-plan.md` is the operational reference — read it before doing anything that
+touches upstream syncing, versioning, or the update path.
+
+Practical consequences:
+
+- **`pd` is a read-only reference remote.** Never merge or rebase `pd/*` into a working branch as
+  routine maintenance. Lifting a specific upstream fix is a deliberate, reviewed cherry-pick.
+- **In-app updates are disabled** (`UPDATES_DISABLED` in `packages/server/src/routes/updates.routes.ts`).
+  Updating means `git pull` by the maintainer.
+- **Version line restarts at 1.0.0** and is unrelated to upstream's 2.x/3.x. See "Version Truth".
+- **`CONTRIBUTING.md` still describes upstream's contributor process** (issues, Kanban, draft PRs
+  against `staging`). Most of it no longer applies here. Treat it as inherited documentation until
+  it is rewritten; where it conflicts with this file, this file wins.
+
 ## Preferred Workflow
 
 - Start with `pnpm install`.
@@ -11,24 +29,24 @@ This file is a thin maintainer note for contributors using Claude. Canonical wor
 ## Repo-Specific Cautions
 
 - Keep edits non-destructive. Do not revert unrelated work in the tree.
-- Make Marinara Engine changes against `staging` first; do not target `main` directly unless the user or maintainer explicitly asks for a mainline change. See `CONTRIBUTING.md § Branches`.
+- Branch before committing; `test/general` is the trunk. Do not commit directly to `main`.
 - Prefer focused patches that keep code, docs, and release metadata aligned in the same change.
-- Agent-specific coordination rule: before starting issue work, check for an existing issue-linked branch, open PR, draft PR, or project board item so multiple agents do not duplicate effort. See `CONTRIBUTING.md` for the general contributor workflow.
-- Agent-specific coordination rule: when implementation effort starts for an issue, open a draft PR immediately so the project Kanban board shows the work in progress.
-- Agent-specific coordination rule: when starting work on an issue, tag or identify the GitHub user or agent owning that issue/PR on the single issue so ownership is visible before implementation proceeds.
 - When preparing a PR, make the why explicit in the description so reviewers can see the user problem or rationale, not just the file changes.
 - Check `README.md`, `android/README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/CONFIGURATION.md`, `docs/TROUBLESHOOTING.md`, and `docs/FAQ.md` together when install, update, or release behavior changes.
-- When a change adds, renames, or edits user-facing docs under `docs/`, also update every translated language pack on the `docs-i18n` branch to match — or open a `[docs-i18n] <paths>` follow-up issue. Renames/deletions must be mirrored there or the translation is silently orphaned. See `CONTRIBUTING.md § Translated documentation`.
+- Documentation language packs are inert on this fork (`DOCS_I18N_BASE_URL` is unset by default), so `docs/` changes need no `docs-i18n` mirror.
+- UI strings no longer have to go through `en.json`: `localization:ui-check` was removed from `pnpm check`. Existing `t()`/`localizeUi()` calls still work. If you do add a key for fork-owned UI, put it under the `fork.*` namespace — never reuse a key owned by `ui.noodle.*` or another subsystem, or the string breaks if that subsystem is ever pruned.
 
 ## AI-Generated Pull Request
 
 - **Never auto-check validation or test-plan checkboxes in a PR.** Those boxes are a to-do list for the human contributor, not evidence that work is done. If you generate a test plan, leave every box unchecked.
 - When preparing a PR description, list what needs manual verification clearly and explicitly. Write entries like "Manually verify X in browser" rather than "Works correctly."
-- If there is no linked issue or feature request, note that one should be opened before the PR is submitted. See `CONTRIBUTING.md § Before You Open a Pull Request`.
 
 ## Version Truth
 
 - Canonical version: root `package.json`
+- **Fork line starts at `1.0.0` (2026-07 cut).** Unrelated to upstream's 2.x/3.x — do not "catch up"
+  to their numbering, and do not read a lower number as being behind. `packages/client/public/manifest.json`
+  is also version-bearing and is handled by `pnpm version:sync`.
 - Release tag format: `vX.Y.Z`
 - Release-notes source: `CHANGELOG.md`
 - Derived version files that must stay in sync:

@@ -16,7 +16,7 @@ import {
 } from "../protect-launcher-data.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const releaseUrl = "https://github.com/Pasta-Devs/Marinara-Engine/releases/tag/v2.3.4";
+const releaseUrl = "https://github.com/Trade-Mottoes/Marinara-Engine/releases/tag/v2.3.4";
 
 assert.equal(getVersionFromReleaseUrl(releaseUrl), "2.3.4");
 assert.equal(getVersionFromReleaseUrl(LATEST_RELEASE_URL), null);

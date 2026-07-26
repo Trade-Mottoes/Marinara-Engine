@@ -213,7 +213,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                     className="mt-1 w-full rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-xs text-[var(--foreground)] outline-none transition-colors focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-50"
                   >
                     <option value="">{localizeUi("ui.chat.endscenedialog.defaultAgentChain")} {resolvedConnectionId || "?"})</option>
-                    <option value={LOCAL_SIDECAR_CONNECTION_ID}>{localizeUi("ui.agents.agenteditor.localModelSidecar")}</option>
+                    <option value={LOCAL_SIDECAR_CONNECTION_ID}>{localizeUi("fork.endScene.localModelSidecar")}</option>
                     {connections.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} — {c.provider}:{c.model}
@@ -325,7 +325,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                   ) : (
                     <Sparkles size="0.625rem" />
                   )}
-                  {generating ?localizeUi("ui.chat.endscenedialog.generating") : summary ?localizeUi("ui.agents.secretplotpanel.regenerate") :localizeUi("ui.characters.characterclipcard.generate")}
+                  {generating ?localizeUi("ui.chat.endscenedialog.generating") : summary ?localizeUi("fork.endScene.regenerate") :localizeUi("fork.endScene.generate")}
                 </button>
               </div>
             </div>

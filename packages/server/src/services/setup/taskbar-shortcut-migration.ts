@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { logger } from "../../lib/logger.js";
 
-const AUMID = "Pasta-Devs.MarinaraEngine";
+const AUMID = "TradeMottoes.MarinaraEngine";
 const SHORTCUT_TITLE = "Marinara Engine";
 
 // Hard timeout per child-process hop. The migration is scheduled after the
