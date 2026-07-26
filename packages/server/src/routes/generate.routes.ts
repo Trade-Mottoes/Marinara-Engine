@@ -5271,8 +5271,13 @@ export async function generateRoutes(app: FastifyInstance) {
                     enableAgents: chatEnableAgents,
                     activeAgentIds: chatActiveAgentIds,
                     activeLorebookIds: chatActiveLorebookIds,
-                    authorNotes: (chatMeta.authorNotes as string | undefined) ?? null,
-                    authorNotesDepth: (chatMeta.authorNotesDepth as number | undefined) ?? null,
+                    // Resolve entries the same way the injector does. Reading the
+                    // legacy `authorNotes` string here reported null for any note
+                    // authored as entries — the dump has to show what was actually
+                    // injected, or it is worse than no diagnostic at all.
+                    authorNotes: resolveAuthorNotesText(chatMeta) || null,
+                    authorNotesDepth:
+                      (chatMeta.authorNotesDepth as number | undefined) ?? AUTHOR_NOTES_DEFAULT_DEPTH,
                     messageCount: initialProviderMessages.length,
                     effectiveMaxTokens: effectiveMaxTokensForSend,
                     effectiveMaxContext,
