@@ -62,9 +62,13 @@ exit 1
 #
 # Parked — deliberately out of the integration:
 #   fix/google-provider-thinking-budget  — PARTIAL; clean apply only half-fixes (needs chatComplete dup + shouldSendParameter guard + 2.5-pro thinkingBudget:0 check)
-#     └─ SUPERSEDED 2026-07-26: upstream bd382c692 replaced the construction half
-#        with a shared resolveGeminiThinkingConfig(); the streaming half landed as
-#        e4876ef59. Branch can be deleted.
+#     └─ RETIRED 2026-07-26. Landed in three parts, not one: upstream bd382c692
+#        replaced the construction half with a shared resolveGeminiThinkingConfig()
+#        (and supplied the shouldSendParameter guard + 2.5-pro check this branch
+#        was waiting on); the streaming half landed as e4876ef59; the default-path
+#        disable — the branch's actual point, and NOT covered by upstream — landed
+#        as da9136932. Branch deleted from origin; archive/google-provider-thinking-budget
+#        holds the commit (local tag only).
 #   fix/sidecar-honour-explicit-maxtokens — kept as an upstream design proposal, not a fork rebuild
 #     └─ post-cut there is no upstream to propose to: land it on the trunk or retire it.
 #

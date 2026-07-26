@@ -290,8 +290,38 @@ Declined, with reasons:
 **This is the lesson to carry into Phase 3:** selective harvest hits dependency chains. When a
 wanted fix sits on top of unwanted work, note it and move on — do not unpick the chain.
 
-**Retire:** `origin/fix/google-provider-thinking-budget` is now fully superseded (construction
-half by upstream's shared helper, streaming half by `e4876ef59`).
+**`fix/google-provider-thinking-budget` — retired 2026-07-26, but only after landing it.**
+
+It was first called "fully superseded" by upstream's `bd382c692`. That was wrong, and worth
+recording because it is the failure mode selective harvesting invites: upstream's commit changed
+the *shape* (one shared `resolveGeminiThinkingConfig()` helper) without covering the *behaviour*.
+`bd382c692` disables Gemini thinking only when a preset explicitly selects `reasoningEffort:
+"none"`. Trace the default path — nothing configured — and
+`resolveProviderReasoningEffort(undefined)` returns `null`, `generation-parameters.ts:78` maps it
+to `undefined`, and `resolveGeminiThinkingConfig` returns `undefined`. No config is sent, Gemini
+thinks by default, and those tokens bill against `maxOutputTokens`: the reply truncates for no
+visible reason. That was the branch's entire point and it was untouched.
+
+Landed in three parts rather than one:
+
+| Part | Where |
+|---|---|
+| Construction (shared helper, `shouldSendParameter` guard, 2.5-pro check) | upstream `bd382c692` — genuinely better than ours |
+| Streaming guard keyed off `includeThoughts` | `e4876ef59` |
+| Default-path disable — the actual fix | `da9136932` |
+
+Scoped via upstream's own `supportsGeminiThinkingDisable()`: 2.5 Pro rejects `thinkingBudget: 0`
+and Gemini 3 is reasoning-mandatory, so both keep the provider default. The parked branch also
+capped Gemini 3 to its `"low"` floor; **deliberately not carried over** — that is a quality
+decision the caller never asked for.
+
+The three parts are load-bearing on each other: `da9136932` makes `thinkingConfig` truthy on
+every default 2.5-flash request, which the pre-`e4876ef59` `!thinkingConfig` streaming guard would
+have read as "thinking is on" and silently dropped streaming for all of them.
+
+Branch deleted from `origin`; `archive/google-provider-thinking-budget` holds `910aeb41f`.
+**That tag is local-only**, matching the three existing `archive/*` tags — none are pushed. Worth
+knowing that the archive convention has no off-machine copy.
 
 **Verified:** `pnpm check` exits 0; `regression:providers` and `regression:issues` exit 0.
 
