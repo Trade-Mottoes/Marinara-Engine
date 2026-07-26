@@ -648,7 +648,14 @@ export class GoogleProvider extends BaseLLMProvider {
     // When thinking is enabled, force non-streaming (generateContent) because
     // proxies like linkapi.ai strip thought parts from SSE streams but return
     // them in non-streaming responses. Text is still yielded so SSE works.
-    const useStreaming = options.stream && !thinkingConfig;
+    //
+    // Key this off includeThoughts, not the mere presence of thinkingConfig:
+    // resolveGeminiThinkingConfig returns a *truthy* config for the explicit
+    // disable case ({ thinkingBudget: 0, includeThoughts: false }), so testing
+    // truthiness would drop streaming for requests that asked for no thinking
+    // at all — the opposite of what this guard is for.
+    const isThinkingActive = thinkingConfig?.includeThoughts === true;
+    const useStreaming = options.stream && !isThinkingActive;
     const endpoint = useStreaming ? "streamGenerateContent" : "generateContent";
     const url =
       this.providerKind === "google_vertex"
