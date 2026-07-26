@@ -45,19 +45,46 @@ EOF
   exit 1
 }
 
-for role in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
-  ident="$(ident_of "$role")"
-  label="${role%_IDENT}"
+# Harvesting upstream fixes by `git cherry-pick -x` is the fork's normal way of
+# taking code post-cut (see claude/fork-cut-plan.md), and cherry-pick preserves
+# the ORIGINAL author — which is correct: they wrote the patch, we only applied
+# it. So the author is allowed to be someone else during a cherry-pick.
+#
+# The committer is never allowed to be someone else. That is the identity the
+# guard exists to protect: it is what "committed by" shows on a public push, and
+# it is where a personal address would actually leak.
+#
+# Without this carve-out the guard was silently inconsistent — a clean
+# cherry-pick bypasses pre-commit entirely and was allowed through, while one
+# that hit a conflict went via `git commit` and got blocked. Same operation,
+# same authorship, opposite outcome.
+cherry_pick_in_progress() {
+  [[ -f "$(git rev-parse --git-path CHERRY_PICK_HEAD 2>/dev/null)" ]]
+}
 
-  if [[ -z "$ident" ]]; then
-    fail "$label identity could not be resolved by git."
-  fi
+check_ident() {  # role, label, strict(yes|no)
+  local ident email name
+  ident="$(ident_of "$1")"
+  [[ -n "$ident" ]] || fail "$2 identity could not be resolved by git."
 
   # "Name <email> 1752000000 +0100" -> name / email
-  email="${ident##*<}"
-  email="${email%%>*}"
+  email="${ident##*<}"; email="${email%%>*}"
   name="${ident%% <*}"
 
-  [[ "$email" == "$EXPECTED_EMAIL" ]] || fail "$label email is <$email>"
-  [[ "$name" == "$EXPECTED_NAME" ]] || fail "$label name is \"$name\""
-done
+  if [[ "$email" == "$EXPECTED_EMAIL" && "$name" == "$EXPECTED_NAME" ]]; then
+    return 0
+  fi
+  if [[ "$3" == "no" ]]; then
+    echo "  ℹ preserving upstream authorship: $name <$email>" >&2
+    return 0
+  fi
+  [[ "$email" == "$EXPECTED_EMAIL" ]] || fail "$2 email is <$email>"
+  fail "$2 name is \"$name\""
+}
+
+if cherry_pick_in_progress; then
+  check_ident GIT_AUTHOR_IDENT AUTHOR no
+else
+  check_ident GIT_AUTHOR_IDENT AUTHOR yes
+fi
+check_ident GIT_COMMITTER_IDENT COMMITTER yes

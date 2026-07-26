@@ -4,23 +4,23 @@ Most recent session: 2026-05-17. The state of the world for the next Claude.
 
 Previous sessions: 2026-05-06/07 (notes-system setup + the prior sync), late Apr 2026 (work logged below the "Critical learnings" header still reflects that earlier work).
 
-## Personal-project layer: MyBrain outer index
+## Personal-project layer: Brain outer index
 
-Marinara-Engine is one of John's **personal projects**, so the outer index for it lives in his MyBrain vault:
+Marinara-Engine is one of John's **personal projects**, so the outer index for it lives in his Brain vault:
 
-- **Outer index:** `~/me/MyBrain/Projects/Marinara-Engine/README.md`
-- **Per-session detail notes:** `~/me/MyBrain/Projects/Marinara-Engine/YYYY-MM-DD <Title>.md` (expansive, capture the why)
-- **Cross-project learnings discovered while working on Marinara:** `~/me/MyBrain/Knowledge/<Topic>.md`
+- **Outer index:** `~/me/brain/Projects/Marinara-Engine/README.md`
+- **Per-session detail notes:** `~/me/brain/Projects/Marinara-Engine/YYYY-MM-DD <Title>.md` (expansive, capture the why)
+- **Cross-project learnings discovered while working on Marinara:** `~/me/brain/Knowledge/<Topic>.md`
 
-The MyBrain layer is the **orientation surface** — what this project is, where its files live, current state, links to detail notes. The deep operational stuff (this file, `marinara-pr-workflow.md`, `feature-ideas.md`, `test-fixtures/lorebook-test.md`) continues to live here in `claude/`. Both layers are in play when working on Marinara: MyBrain when orienting, `claude/` when working.
+The Brain layer is the **orientation surface** — what this project is, where its files live, current state, links to detail notes. The deep operational stuff (this file, `fork-cut-plan.md`, `marinara-pr-workflow.md`, `feature-ideas.md`, `test-fixtures/lorebook-test.md`) continues to live here in `claude/`. Both layers are in play when working on Marinara: Brain when orienting, `claude/` when working.
 
-See `~/.claude/CLAUDE.md` (`## Personal projects (MyBrain vault)` section) for the full convention. **First MyBrain access in a session needs a directory grant** — either request it via the directory-request tool, or John will say to skip it.
+See `~/.claude/CLAUDE.md` (`## Vaults — load conventions on demand` → `### Brain` section) for the full convention; the vault's own `~/me/brain/CLAUDE.md` is authoritative on frontmatter and filename rules. **First Brain access in a session needs a directory grant** — either request it via the directory-request tool, or John will say to skip it.
 
-When wrapping up a substantive session: write the in-repo handover (this file) AND the MyBrain detail note. Different voices — handover is operational ("next Claude does X"); MyBrain note is reflective ("we did X because Y; A and B were considered and rejected for these reasons"). Overlap is fine.
+When wrapping up a substantive session: write the in-repo handover (this file) AND the Brain detail note. Different voices — handover is operational ("next Claude does X"); Brain note is reflective ("we did X because Y; A and B were considered and rejected for these reasons"). Overlap is fine.
 
 ## Repo orientation
 
-- **Working dir:** `~/ai/dev/Marinara-Engine`
+- **Working dir:** `~/me/dev/Marinara-Engine`
 - **Remotes:** `origin` → `Trade-Mottoes/Marinara-Engine` (your fork, anonymous identity); `pd` → `Pasta-Devs/Marinara-Engine` (upstream)
 - **Identity guard:** pre-commit hook enforces `trade-mottoes-1g@icloud.com`. Always check `git config --local --get user.email` before any commit.
 - **Workflow doc:** `claude/marinara-pr-workflow.md` — the canonical SOP for PR prep.
@@ -51,7 +51,7 @@ The entire deferred + recurring-conflict backlog was rebased or rebuilt against 
 - **`fix/character-memories-recency-cap`** — REBUILT from scratch (14-line surgical change re-applied to current `generate.routes.ts`, which has reshuffled significantly)
 - **`feat/prompt-debug-dumps`** — REBUILT from scratch; **improvement**: now uses `logger.debug` / `logger.warn` instead of `console.log`/`console.warn` per project's Pino convention
 - **`feat/author-note-fragments`** — REBUILT from scratch (no longer rebased on `feat/scene-conclude-preview`; just lives directly on `pd/main` — the previous dependency-rebase workaround was awkward)
-- **`feat/world-info-interactive`** — Phase A REBUILT earlier today, then Phases B + C landed the same day (fast-forward push). Full original UX restored: per-chat pin/disable, C/P/M pills, regenerate-with-draft, isInjecting token count, stable order, AND pencil-icon quick-edit modal. Three smoke-test fix commits stacked on top of Phase C for the modal positioning + event-isolation + backdrop-click interaction edges. See MyBrain `2026-05-17 Phase B+C wire-up.md` for full per-bug rationale and the three-categories-of-failure pattern that surfaced.
+- **`feat/world-info-interactive`** — Phase A REBUILT earlier today, then Phases B + C landed the same day (fast-forward push). Full original UX restored: per-chat pin/disable, C/P/M pills, regenerate-with-draft, isInjecting token count, stable order, AND pencil-icon quick-edit modal. Three smoke-test fix commits stacked on top of Phase C for the modal positioning + event-isolation + backdrop-click interaction edges. See Brain `2026-05-17 Phase B+C wire-up.md` for full per-bug rationale and the three-categories-of-failure pattern that surfaced.
 
 **In flight to upstream:**
 
@@ -122,7 +122,7 @@ fork/tooling                      (orphan — scripts + claude/ notes backup)
 
 `fork/tooling` (orphan branch on origin):
 
-- Lives in a sibling worktree at `/Users/john/ai/dev/Marinara-tooling/`.
+- Lives in a sibling worktree at `/Users/john/me/dev/Marinara-tooling/`.
 - Carries the scripts above + `claude/*.md` + `claude/test-fixtures/*` + a `README.md` describing the bootstrap recipe.
 - `.gitignore` excludes `.claude/` (Claude Code's per-project state — has personal allowlists/hooks).
 - Update workflow: edit in main worktree → `./scripts/publish-tooling.sh` → done.

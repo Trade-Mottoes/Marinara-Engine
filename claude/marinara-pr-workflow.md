@@ -1,7 +1,17 @@
 # Marinara-Engine PR Workflow — Claude Code Handoff
 
+> **HISTORICAL as of the 2026-07 fork cut.** This document is the SOP for submitting patches
+> *upstream* to `Pasta-Devs/Marinara-Engine`. The fork no longer tracks upstream and is not
+> currently contributing back, so none of it is live process — it is kept because the branch
+> history, PR outcomes, and supersession notes below are the record of what we did upstream and
+> why several branches were retired.
+>
+> For current process see `claude/fork-cut-plan.md` and the repo's `CLAUDE.md`.
+> If we ever do submit upstream again, this is the starting point — but re-verify it first;
+> upstream's contributor requirements have changed since it was written.
+
 **Author:** John (working as `Trade-Mottoes` on GitHub)
-**Repo:** `~/ai/dev/Marinara-Engine` (the TM clone — `origin` points at `Trade-Mottoes/Marinara-Engine`)
+**Repo:** `~/me/dev/Marinara-Engine` (the TM clone — `origin` points at `Trade-Mottoes/Marinara-Engine`)
 **Status (as of late Apr 2026):**
 
 - **#213** (`refactor/author-notes-dialog`) — submitted, NOT merged. Upstream took a different fix (#239) for the same save-race bug. The refactor branch's content is now redundant. Can be deleted at leisure.
@@ -70,7 +80,7 @@ For each branch, the workflow is:
 ### Step 1 — Sync with upstream
 
 ```bash
-cd ~/ai/dev/Marinara-Engine
+cd ~/me/dev/Marinara-Engine
 
 # Make sure we know about any new upstream activity
 git fetch pd

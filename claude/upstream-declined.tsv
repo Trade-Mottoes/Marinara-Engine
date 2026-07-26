@@ -1,0 +1,8 @@
+# sha	date	reason
+2ca3d7ce2ff8770d13220302f9bff23ffc18917b	2026-07-26	approval-parser part taken directly in caaf4d115; version-reset routes not wanted
+4864de372308fa5485109091422e9104201b3444	2026-07-26	same approval-parser chain; final state already taken in caaf4d115
+b8435fb7aaaf4f9b601e4958f0ee9a9fedb507ca	2026-07-26	card version rename/reset routes + client polish; approval-parser part taken in caaf4d115
+1df7377a2bf0ca006ce80866c41d79171195dd9e	2026-07-26	Chat Settings profiles/deletion UX - client polish, harvest rule: write our own surface
+3e26f728f25746ccdb6318c2c7779d1d5accdc89	2026-07-26	advanced settings copy polish - client
+1b0f2c9ef4f7f0ce89a9ef1fbaf69448ea3bf300	2026-07-26	mobile composer + kaomoji interactions - client
+35b432e40771da4456345c6bad035d6c3b37549a	2026-07-26	test-label disambiguation for upstream's own e2e

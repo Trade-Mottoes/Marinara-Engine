@@ -33,6 +33,7 @@ fi
 
 # Copy tooling files. cp -p preserves mode/timestamps so file diffs reflect
 # real content changes only.
+cp -p "$MAIN_WORKTREE/scripts/upstream-triage.sh"       "$TOOLING_WORKTREE/scripts/"
 cp -p "$MAIN_WORKTREE/scripts/rebuild-integrations.sh"  "$TOOLING_WORKTREE/scripts/"
 cp -p "$MAIN_WORKTREE/scripts/snapshot-data.sh"         "$TOOLING_WORKTREE/scripts/"
 cp -p "$MAIN_WORKTREE/scripts/publish-tooling.sh"       "$TOOLING_WORKTREE/scripts/"
@@ -48,6 +49,11 @@ mkdir -p "$TOOLING_WORKTREE/claude/test-fixtures"
 cp -p "$MAIN_WORKTREE/claude/session-handover.md"        "$TOOLING_WORKTREE/claude/"
 cp -p "$MAIN_WORKTREE/claude/marinara-pr-workflow.md"    "$TOOLING_WORKTREE/claude/"
 cp -p "$MAIN_WORKTREE/claude/feature-ideas.md"           "$TOOLING_WORKTREE/claude/"
+cp -p "$MAIN_WORKTREE/claude/fork-cut-plan.md"           "$TOOLING_WORKTREE/claude/"
+# The declined-commit ledger is what stops upstream-triage.sh re-listing the
+# same rejects every month. Losing it means losing every triage decision.
+[[ -f "$MAIN_WORKTREE/claude/upstream-declined.tsv" ]] && \
+  cp -p "$MAIN_WORKTREE/claude/upstream-declined.tsv"    "$TOOLING_WORKTREE/claude/"
 cp -p "$MAIN_WORKTREE/claude/test-fixtures/lorebook-test.sh" "$TOOLING_WORKTREE/claude/test-fixtures/"
 cp -p "$MAIN_WORKTREE/claude/test-fixtures/lorebook-test.md" "$TOOLING_WORKTREE/claude/test-fixtures/"
 cp -p "$MAIN_WORKTREE/claude/test-fixtures/verify-lore.sh"   "$TOOLING_WORKTREE/claude/test-fixtures/"
