@@ -9,10 +9,10 @@ BRANCHES=(
   fix/scene-conclude-summary-connection        # was fix/scene-summary-respects-agent-defaults
   feat/prompt-dump-diagnostics                 # was feat/prompt-debug-dumps
   feat/author-notes-entries                    # was feat/author-note-fragments
-  feat/world-info-overrides                    # was feat/world-info-interactive (+ panel extras: order/rescan/quick-edit)
+  feat/world-info-overrides                    # was feat/world-info-interactive (+ panel extras: order/rescan/quick-edit; + roleplay-surface controls)
+  feat/scene-conclude-preview-dialog           # was feat/scene-conclude-preview (reshaped: intercepts EndSceneBar, /preview + /commit endpoints)
 
 # Parked — not yet rebuilt on staging, deliberately out of the integration:
-#   feat/scene-conclude-preview          — big; pending bespoke-dialog vs upstream-templates decision
 #   fix/google-provider-thinking-budget  — PARTIAL; clean apply only half-fixes (needs chatComplete dup + shouldSendParameter guard + 2.5-pro thinkingBudget:0 check)
 #   fix/sidecar-honour-explicit-maxtokens — kept as an upstream design proposal, not a fork rebuild
 #
@@ -27,7 +27,13 @@ BRANCHES=(
 
 INTEGRATION=test/general
 UPSTREAM_REMOTE=pd
-BASE="${UPSTREAM_REMOTE}/staging"
+# PINNED to a pre-i18n pd/staging commit on purpose. Upstream added client-wide
+# i18n/localization after these branches were based (~a293f1bb); the six rebuilt
+# branches predate it and are coherent on this base. Rebuilding on current
+# pd/staging would drag in the i18n conflicts we deliberately deferred to a
+# single planned re-sync pass. Bump this to ${UPSTREAM_REMOTE}/staging only
+# once every branch has been re-synced onto the i18n base.
+BASE="de19d54e4"
 
 git fetch "$UPSTREAM_REMOTE"
 
