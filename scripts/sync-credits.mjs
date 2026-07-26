@@ -2,6 +2,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 
 const CREDITS_MODAL_PATH = new URL("../packages/client/src/components/chat/HomeCreditsModal.tsx", import.meta.url);
+// Deliberately still upstream after the 2026-07 fork cut: these are the people
+// who wrote the engine this fork is built on, and the credits modal exists to
+// credit them. Repointing it at the fork would erase that attribution.
 const CONTRIBUTORS_URL = "https://api.github.com/repos/Pasta-Devs/Marinara-Engine/contributors?per_page=100";
 
 const checkOnly = process.argv.includes("--check");

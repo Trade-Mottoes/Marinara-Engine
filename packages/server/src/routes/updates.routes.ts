@@ -22,6 +22,22 @@ import { isGitUpdateApplyAllowed } from "../services/updates/update-apply-policy
 
 const execFileAsync = promisify(execFile);
 
+// ──────────────────────────────────────────────
+// Fork cut (2026-07): this fork no longer tracks Pasta-Devs/Marinara-Engine.
+//
+// The in-app updater checked upstream's GitHub API for releases and then
+// fast-forwarded the working tree onto an upstream ref. Both halves are wrong
+// for an independent fork: the check reports someone else's releases, and the
+// apply would pull the very code the cut exists to stop taking. Updates are a
+// deliberate `git pull` by the maintainer now.
+//
+// The routes are kept (rather than deleted) so the Settings UI keeps a stable
+// contract and simply renders "up to date". See claude/fork-cut-plan.md.
+const UPDATES_DISABLED = true;
+const UPDATES_DISABLED_REASON =
+  "In-app updates are disabled on this fork. Update with git directly.";
+const FORK_MANUAL_UPDATE_COMMAND = "git pull && pnpm install && pnpm build";
+
 const GITHUB_REPO = "Pasta-Devs/Marinara-Engine";
 const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;
 const GITHUB_API_BASE = `https://api.github.com/repos/${GITHUB_REPO}`;
@@ -700,6 +716,33 @@ export async function updatesRoutes(app: FastifyInstance) {
     const serverPlatform = getServerPlatform();
     const clientPlatform = getClientPlatform(req.headers["user-agent"]);
     const root = getMonorepoRoot();
+
+    // Fork cut: report "up to date" without contacting any release API.
+    if (UPDATES_DISABLED) {
+      return {
+        currentVersion: APP_VERSION,
+        currentCommit,
+        currentBuild,
+        channel: UPDATE_CHANNELS.stable.id,
+        channelLabel: UPDATE_CHANNELS.stable.label,
+        currentBranch: gitInstall ? await getCurrentBranch(root).catch(() => null) : null,
+        channels: serializeUpdateChannels(),
+        latestVersion: APP_VERSION,
+        updateAvailable: false,
+        versionUpdate: false,
+        commitsBehind: 0,
+        installType,
+        serverPlatform,
+        clientPlatform,
+        applyAvailable: false,
+        updatesApplyEnabled: false,
+        applyUnavailableReason: "disabled" as ApplyUnavailableReason,
+        manualUpdateCommand: FORK_MANUAL_UPDATE_COMMAND,
+        manualUpdateHint: UPDATES_DISABLED_REASON,
+        targetRef: null,
+        targetCommit: null,
+      };
+    }
     const currentBranch = gitInstall ? await getCurrentBranch(root).catch(() => null) : null;
     const currentChannel = gitInstall ? await getUpdateChannelForCheckout(root, currentBranch) : UPDATE_CHANNELS.stable;
     const channel = await resolveUpdateChannel(
@@ -808,6 +851,15 @@ export async function updatesRoutes(app: FastifyInstance) {
   // POST /api/updates/apply
   // Fast-forwards to the selected update channel, installs, rebuilds, then signals the process to restart.
   app.post<{ Body: ApplyUpdateBody }>("/apply", async (req, reply) => {
+    // Fork cut: never fast-forward the tree onto a remote ref from a request.
+    if (UPDATES_DISABLED) {
+      return reply.status(400).send({
+        error: UPDATES_DISABLED_REASON,
+        message: `This fork does not auto-update. To update, run:\n\n${FORK_MANUAL_UPDATE_COMMAND}`,
+        manualUpdateCommand: FORK_MANUAL_UPDATE_COMMAND,
+      });
+    }
+
     const gitInstall = isGitInstall();
     const installType = getInstallType(gitInstall);
     const serverPlatform = getServerPlatform();
