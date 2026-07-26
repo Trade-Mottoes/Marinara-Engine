@@ -121,7 +121,7 @@ async function resolveConnection(
   return { conn, baseUrl };
 }
 
-async function buildCharacterContext(chars: ReturnType<typeof createCharactersStorage>, characterIds: string[]) {
+export async function buildCharacterContext(chars: ReturnType<typeof createCharactersStorage>, characterIds: string[]) {
   let ctx = "";
   for (const cid of characterIds) {
     const row = await chars.getById(cid);
@@ -145,7 +145,7 @@ async function buildCharacterContext(chars: ReturnType<typeof createCharactersSt
  * persona must be explicitly selected in the setup wizard, so a persona-less
  * game stays persona-less in scene prompts too.
  */
-async function buildPersonaContext(
+export async function buildPersonaContext(
   chars: ReturnType<typeof createCharactersStorage>,
   chatPersonaId?: string | null,
   chatMode?: string | null,
@@ -162,7 +162,7 @@ async function buildPersonaContext(
 }
 
 /** Get recent messages from a chat for context. */
-async function getRecentMessages(
+export async function getRecentMessages(
   chats: ReturnType<typeof createChatsStorage>,
   chatId: string,
   limit: number = 30,
@@ -178,7 +178,7 @@ async function getRecentMessages(
 }
 
 /** Resolve a character's display name from its ID. */
-async function getCharacterName(chars: ReturnType<typeof createCharactersStorage>, charId: string): Promise<string> {
+export async function getCharacterName(chars: ReturnType<typeof createCharactersStorage>, charId: string): Promise<string> {
   const row = await chars.getById(charId);
   if (!row) return "Character";
   const data = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
@@ -192,7 +192,7 @@ function listAvailableBackgrounds(): string[] {
 }
 
 /** Parse chat metadata regardless of whether storage returned JSON text or an object. */
-function parseMetadata(chat: { metadata?: string | Record<string, unknown> | null }): Record<string, unknown> {
+export function parseMetadata(chat: { metadata?: string | Record<string, unknown> | null }): Record<string, unknown> {
   if (!chat.metadata) return {};
   if (typeof chat.metadata !== "string") return chat.metadata;
   try {
@@ -204,12 +204,12 @@ function parseMetadata(chat: { metadata?: string | Record<string, unknown> | nul
   }
 }
 
-function getErrorMessage(error: unknown): string {
+export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 /** Normalize stored character IDs into a string array for copied roleplay chats. */
-function parseCharacterIds(characterIds: unknown): string[] {
+export function parseCharacterIds(characterIds: unknown): string[] {
   if (Array.isArray(characterIds)) return characterIds.map(String).filter(Boolean);
   if (typeof characterIds === "string") {
     try {
