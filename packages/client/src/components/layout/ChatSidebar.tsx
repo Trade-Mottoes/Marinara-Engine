@@ -61,8 +61,11 @@ import { Reorder, useDragControls } from "framer-motion";
 import { parseChatMetadata } from "../../lib/chat-display";
 import { compareChatsByActivityAsc, compareChatsByActivityDesc } from "../../lib/chat-recency";
 import { getCurrentGameGroupRepresentative } from "../../lib/game-session-resolution";
+import { api } from "../../lib/api-client";
 import { SelectionActionBar } from "../ui/SelectionActionBar";
 import { SmoothFolderContent } from "../ui/SmoothFolderContent";
+import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
+import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
 
 type ChatSortOption = "newest" | "oldest" | "name-asc" | "name-desc";
 const CHAT_LIST_PAGE_SIZE = 100;
@@ -201,6 +204,9 @@ function ChatSidebarTitleIcon() {
 }
 
 export function ChatSidebar() {
+  const { t: localizeUi } = useUiTranslation();
+  const { t } = useTranslation();
+  const localize = useLocalizedUiText();
   const { data: chats, isError: chatsError, isLoading, isFetching, refetch: refetchChats } = useChats();
   const { data: connections } = useConnections();
   const createChat = useCreateChat();
@@ -591,7 +597,7 @@ export function ChatSidebar() {
       const connectionRows = ((connections ?? []) as Array<{ id: string }>).filter((connection) => !!connection.id);
       if (connectionRows.length === 0) {
         if (mode !== "visual_novel") {
-          setPendingNewChatMode(mode);
+          setPendingNewChatMode(mode, "sidebar");
         }
         if (typeof window !== "undefined" && window.innerWidth < 768) setSidebarOpen(false);
         return;
@@ -658,28 +664,27 @@ export function ChatSidebar() {
         const formData = new FormData();
         formData.append("file", file);
         formData.append("mode", activeTab);
-        const res = await fetch("/api/import/st-chat", { method: "POST", body: formData });
-        const data = (await res.json().catch(() => ({}))) as {
+        const data = await api.upload<{
           success?: boolean;
           chatId?: string;
           error?: string;
           messagesImported?: number;
-        };
-        if (!res.ok || data.success === false || data.error) {
-          toast.error(`Import failed: ${data.error ?? res.statusText ?? "Unknown error"}`);
+        }>("/import/st-chat", formData);
+        if (data.success === false || data.error) {
+          toast.error(localizeUi("ui.layout.chatsidebar.importFailedValue1", { value1: data.error ??localizeUi("ui.layout.chatsidebar.unknownError") }));
           return;
         }
 
-        toast.success(`Imported ${data.messagesImported ?? 0} messages`);
+        toast.success(localizeUi("ui.layout.chatsidebar.importedValue1Messages", { value1: data.messagesImported ?? 0 }));
         await refetchChats();
         if (data.chatId) setActiveChatId(data.chatId);
       } catch (error) {
-        toast.error(error instanceof Error ? `Import failed: ${error.message}` : "Import failed.");
+        toast.error(error instanceof Error ?localizeUi("ui.layout.chatsidebar.importFailedValue1", { value1: error.message }) :localizeUi("chat.branches.importFailed"));
       } finally {
         setIsImportingChat(false);
       }
     },
-    [activeTab, refetchChats, setActiveChatId],
+    [activeTab, refetchChats, setActiveChatId, localizeUi],
   );
 
   const activeModeConfig = MODE_CONFIG[activeTab] ?? MODE_CONFIG.conversation;
@@ -803,10 +808,10 @@ export function ChatSidebar() {
     if (selectedChatIds.size === 0) return;
     if (
       !(await showConfirmDialog({
-        title: "Delete Chats",
-        message: `Delete ${selectedChatIds.size} chat${selectedChatIds.size > 1 ? "s" : ""}?`,
-        confirmLabel: "Delete",
-        tone: "destructive",
+        title:localizeUi("ui.layout.chatsidebar.deleteChats"),
+        message:localizeUi("ui.layout.chatsidebar.deleteValue1ChatValue2", { value1: selectedChatIds.size, value2: selectedChatIds.size > 1 ?localizeUi("ui.noodle.stageprofileview.s") : "" }),
+        confirmLabel:localizeUi("lorebook.editor.batch.delete"),
+        tone: "accent",
       }))
     ) {
       return;
@@ -816,7 +821,7 @@ export function ChatSidebar() {
     }
     if (activeChatId && selectedChatIds.has(activeChatId)) setActiveChatId(null);
     exitMultiSelect();
-  }, [selectedChatIds, deleteChat, activeChatId, setActiveChatId, exitMultiSelect]);
+  }, [selectedChatIds, deleteChat, activeChatId, setActiveChatId, exitMultiSelect, localizeUi]);
 
   const handleBatchExport = useCallback(async () => {
     if (selectedChatIds.size === 0) return;
@@ -828,9 +833,9 @@ export function ChatSidebar() {
       });
       exitMultiSelect();
     } catch (err) {
-      toast.error(err instanceof Error ? `Export failed: ${err.message}` : "Export failed");
+      toast.error(err instanceof Error ?localizeUi("ui.layout.chatsidebar.exportFailedValue1", { value1: err.message }) :localizeUi("ui.layout.chatsidebar.exportFailed"));
     }
-  }, [selectedChatIds, bulkExportChats, exitMultiSelect]);
+  }, [selectedChatIds, bulkExportChats, exitMultiSelect, localizeUi]);
 
   // ── Chat row renderer (shared between unfiled + folder sections) ──
   const renderChatRow = ({ chat, branchCount }: (typeof displayChats)[number]) => {
@@ -877,9 +882,9 @@ export function ChatSidebar() {
             if (editorDirty) {
               if (
                 !(await showConfirmDialog({
-                  title: "Unsaved Changes",
-                  message: "You have unsaved changes. Discard and continue?",
-                  confirmLabel: "Discard",
+                  title:localizeUi("ui.layout.chatsidebar.unsavedChanges"),
+                  message:localizeUi("ui.layout.chatsidebar.youHaveUnsavedChangesDiscardAndContinue"),
+                  confirmLabel:localizeUi("ui.agents.agenteditor.discard"),
                   tone: "destructive",
                 }))
               ) {
@@ -914,8 +919,8 @@ export function ChatSidebar() {
         )}
         <button
           type="button"
-          aria-label="Drag chat"
-          title="Drag chat"
+          aria-label={localizeUi("ui.layout.chatsidebar.dragChat")}
+          title={localizeUi("ui.layout.chatsidebar.dragChat")}
           className="mari-chrome-accent-text-muted mari-accent-animated flex h-8 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-md opacity-100 transition-all hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] active:cursor-grabbing active:scale-95 md:h-7 md:w-5 md:opacity-0 md:group-hover:opacity-100"
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => {
@@ -1088,9 +1093,9 @@ export function ChatSidebar() {
               } else {
                 if (
                   await showConfirmDialog({
-                    title: "Delete Chat",
-                    message: "Delete this chat?",
-                    confirmLabel: "Delete",
+                    title:localizeUi("ui.layout.chatsidebar.deleteChat"),
+                    message:localizeUi("ui.layout.chatsidebar.deleteThisChat"),
+                    confirmLabel:localizeUi("lorebook.editor.batch.delete"),
                     tone: "destructive",
                   })
                 ) {
@@ -1111,7 +1116,7 @@ export function ChatSidebar() {
   return (
     <nav
       data-component="ChatSidebar"
-      aria-label="Chat navigation"
+      aria-label={localize("Chat navigation")}
       className="mari-chat-sidebar mari-chrome-token-scope flex h-full flex-col"
     >
       {/* Header */}
@@ -1119,14 +1124,14 @@ export function ChatSidebar() {
         <div className="absolute inset-x-0 bottom-0 h-px bg-[var(--border)]/30" />
         <div className="flex items-center gap-2.5">
           <ChatSidebarTitleIcon />
-          <h2 className="mari-chrome-text-strong text-sm font-semibold">Chats</h2>
+          <h2 className="mari-chrome-text-strong text-sm font-semibold">{localize("Chats")}</h2>
         </div>
         <div className="flex items-center gap-1">
           <button
             onClick={() => setSidebarOpen(false)}
             className="mari-chrome-control mari-chrome-control--small mari-accent-animated p-1.5 active:scale-90 md:hidden"
-            title="Close"
-            aria-label="Close chats"
+            title={localize("Close")}
+            aria-label={localize("Close chats")}
           >
             <X size="0.875rem" />
           </button>
@@ -1157,7 +1162,7 @@ export function ChatSidebar() {
               >
                 <span className="shrink-0 leading-none">{cfg.icon}</span>
                 <span className="inline-flex min-h-[1rem] items-center whitespace-nowrap pb-px leading-normal">
-                  {cfg.shortLabel}
+                  {localize(cfg.shortLabel)}
                 </span>
                 {tabUnread > 0 && !isActive && (
                   <span className="absolute -top-1 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-md bg-red-500 px-0.5 text-[0.5rem] font-bold leading-none text-white">
@@ -1185,8 +1190,8 @@ export function ChatSidebar() {
             "mari-chrome-control mari-chrome-control--primary mari-chat-mode-action flex-1 text-xs",
             activeModeConfig.logoModeClass,
           )}
-          title={`New ${activeModeConfig.label}`}
-          aria-label={`New ${activeModeConfig.label}`}
+          title={t(`navigation.chatSidebar.new.${activeTab}`)}
+          aria-label={t(`navigation.chatSidebar.new.${activeTab}`)}
         >
           <Plus size="0.8125rem" className="mari-chrome-accent-icon mari-accent-animated" />
         </button>
@@ -1194,8 +1199,8 @@ export function ChatSidebar() {
           onClick={() => chatImportInputRef.current?.click()}
           disabled={isImportingChat}
           className="mari-chrome-control mari-chrome-control--primary flex-1 text-xs"
-          title={isImportingChat ? "Importing chat" : "Import SillyTavern or Marinara chat JSONL"}
-          aria-label={isImportingChat ? "Importing chat" : "Import SillyTavern or Marinara chat JSONL"}
+          title={localize(isImportingChat ? "Importing chat" : "Import SillyTavern or Marinara chat JSONL")}
+          aria-label={localize(isImportingChat ? "Importing chat" : "Import SillyTavern or Marinara chat JSONL")}
         >
           <Download size="0.8125rem" />
         </button>
@@ -1206,8 +1211,8 @@ export function ChatSidebar() {
             "mari-chrome-control mari-chrome-control--primary flex-1 text-xs",
             multiSelectMode && "mari-chrome-control--selected",
           )}
-          title={multiSelectMode ? "Cancel selection" : "Select chats"}
-          aria-label={multiSelectMode ? "Cancel selection" : "Select chats"}
+          title={localize(multiSelectMode ? "Cancel selection" : "Select chats")}
+          aria-label={localize(multiSelectMode ? "Cancel selection" : "Select chats")}
         >
           <Check size="0.8125rem" />
         </button>
@@ -1223,7 +1228,7 @@ export function ChatSidebar() {
             />
             <input
               type="text"
-              placeholder={`Search ${activeTab === "conversation" ? "conversations" : activeTab === "game" ? "games" : "roleplays"}...`}
+              placeholder={t(`navigation.chatSidebar.search.${activeTab}`)}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="mari-chrome-field h-10 w-full py-0 pl-8 pr-3 text-xs md:h-9"
@@ -1234,12 +1239,12 @@ export function ChatSidebar() {
               value={sort}
               onChange={(e) => setSort(e.target.value as ChatSortOption)}
               className="mari-chrome-field mari-chrome-sort-field mari-accent-animated h-10 w-[6.5rem] appearance-none py-0 pl-2.5 pr-7 text-[0.6875rem] md:h-9"
-              title="Sort chats"
+              title={localize("Sort chats")}
             >
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-              <option value="name-asc">A-Z</option>
-              <option value="name-desc">Z-A</option>
+              <option value="newest">{localize("Newest")}</option>
+              <option value="oldest">{localize("Oldest")}</option>
+              <option value="name-asc">{localizeUi("ui.panels.backgroundpicker.aZ")}</option>
+              <option value="name-desc">{localizeUi("ui.panels.backgroundpicker.zA")}</option>
             </select>
             <ArrowUpDown
               size="0.625rem"
@@ -1258,11 +1263,11 @@ export function ChatSidebar() {
                   ? "mari-chrome-accent-surface mari-accent-animated"
                   : "mari-chrome-text-muted hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)]",
               )}
-              title={tagsExpanded ? "Collapse tags" : "Expand tags"}
+              title={localize(tagsExpanded ? "Collapse tags" : "Expand tags")}
             >
               <Tag size="0.6875rem" className="shrink-0" />
               <span className="max-w-full truncate">
-                {activeTag ? `Tag: ${activeTag}` : `Tags (${allTags.length})`}
+                {activeTag ?localizeUi("ui.layout.chatsidebar.tagValue1", { value1: activeTag }) :localizeUi("ui.layout.chatsidebar.tagsValue1", { value1: allTags.length })}
               </span>
               {tagsExpanded ? (
                 <ChevronUp size="0.625rem" className="shrink-0" />
@@ -1275,7 +1280,7 @@ export function ChatSidebar() {
                 onClick={() => setActiveTag(null)}
                 className="mari-chrome-control mari-chrome-control--compact mari-chrome-control--danger"
               >
-                Clear
+                {localize("Clear")}
               </button>
             )}
             {(tagsExpanded ? allTags : allTags.slice(0, 4)).map((tag) => (
@@ -1298,8 +1303,7 @@ export function ChatSidebar() {
                 onClick={() => setTagsExpanded(true)}
                 className="mari-chrome-control mari-chrome-control--compact"
               >
-                +{allTags.length - 4} more
-              </button>
+                +{allTags.length - 4} {localizeUi("ui.layout.chatsidebar.more")}</button>
             )}
           </div>
         )}
@@ -1358,15 +1362,13 @@ export function ChatSidebar() {
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--destructive)]/10">
               <AlertTriangle size="1.25rem" className="text-[var(--destructive)]" />
             </div>
-            <p className="text-xs text-[var(--muted-foreground)]">
-              Marinara is still waking up. Chats should appear in a moment.
-            </p>
+            <p className="text-xs text-[var(--muted-foreground)]">{localizeUi("ui.layout.chatsidebar.marinaraIsStillWakingUpChatsShouldAppearIn")}</p>
             <button
               onClick={() => void refetchChats()}
               disabled={isFetching}
               className="mari-chrome-control mari-chrome-control--compact mt-1 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isFetching ? "Checking..." : "Try Again"}
+              {localize(isFetching ? "Checking..." : "Try Again")}
             </button>
           </div>
         )}
@@ -1383,9 +1385,9 @@ export function ChatSidebar() {
               )}
             </div>
             <p className="mari-chrome-text-muted text-xs">
-              {searchQuery.trim() || activeTag
-                ? `No ${activeTab === "conversation" ? "conversations" : activeTab === "game" ? "games" : "roleplays"} match the current filters`
-                : `No ${activeTab === "conversation" ? "conversations" : activeTab === "game" ? "games" : "roleplays"} yet`}
+              {t(
+                `navigation.chatSidebar.empty.${searchQuery.trim() || activeTag ? "filtered" : "initial"}.${activeTab}`,
+              )}
             </p>
             <button
               onClick={handleNewChatFromTab}
@@ -1396,7 +1398,7 @@ export function ChatSidebar() {
               )}
             >
               <span className="mari-chrome-accent-icon mari-accent-animated">+</span>
-              New {activeTab === "conversation" ? "Conversation" : activeTab === "game" ? "Game" : "Roleplay"}
+              {t(`navigation.chatSidebar.new.${activeTab}`)}
             </button>
           </div>
         )}
@@ -1409,13 +1411,15 @@ export function ChatSidebar() {
                 className="mari-chrome-control mari-chrome-control--small flex-1 justify-center text-[0.6875rem]"
               >
                 <FolderPlus size="0.75rem" />
-                New Folder
+                {localize("New Folder")}
               </button>
             </div>
           )}
 
           {modeFolders.length > 0 && activeModeHasChats && (
-            <p className="mari-folder-helper">Drag and drop chats to folders, double-click or double-tap to rename</p>
+            <p className="mari-folder-helper">
+              {localize("Drag and drop chats to folders, double-click or double-tap to rename")}
+            </p>
           )}
 
           {/* Folders (drag-to-reorder) */}
@@ -1461,7 +1465,7 @@ export function ChatSidebar() {
               onClick={() => setVisibleChatLimit((limit) => limit + CHAT_LIST_PAGE_SIZE)}
               className="mari-chrome-control mari-chrome-control--primary justify-center text-xs"
             >
-              Load more ({visibleDisplayChats.length} loaded)
+              {t("navigation.chatSidebar.loadMore", { count: visibleDisplayChats.length })}
             </button>
           )}
         </div>
@@ -1473,6 +1477,7 @@ export function ChatSidebar() {
           selectedCount={selectedChatIds.size}
           onExport={() => void handleBatchExport()}
           onDelete={handleBatchDelete}
+          deleteTone="accent"
           exporting={bulkExportChats.isPending}
           className="static mx-0"
         />
@@ -1482,18 +1487,15 @@ export function ChatSidebar() {
       <UserStatusFooter />
 
       {/* ── Delete Branch Modal ── */}
-      <Modal open={deleteTarget !== null} onClose={() => setDeleteTarget(null)} title="Delete Chat" width="max-w-sm">
+      <Modal open={deleteTarget !== null} onClose={() => setDeleteTarget(null)} title={localizeUi("ui.layout.chatsidebar.deleteChat")} width="max-w-sm">
         {deleteTarget && (
           <div className="flex flex-col gap-4">
             <div className="flex items-start gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--destructive)]/10">
                 <AlertTriangle size="1.125rem" className="text-[var(--destructive)]" />
               </div>
-              <p className="text-sm text-[var(--muted-foreground)]">
-                This conversation has{" "}
-                <strong className="text-[var(--foreground)]">{deleteTarget.branchCount} branches</strong>. What would
-                you like to delete?
-              </p>
+              <p className="text-sm text-[var(--muted-foreground)]">{localizeUi("ui.layout.chatsidebar.thisConversationHas")}{" "}
+                <strong className="text-[var(--foreground)]">{deleteTarget.branchCount} {localizeUi("ui.layout.chatsidebar.branches")}</strong>{localizeUi("ui.layout.chatsidebar.whatWouldYouLikeToDelete")}</p>
             </div>
             <div className="flex flex-col gap-2">
               <button
@@ -1504,9 +1506,7 @@ export function ChatSidebar() {
                 }}
                 className="mari-chrome-control mari-chrome-control--primary w-full text-xs"
               >
-                <Trash2 size="0.8125rem" />
-                Delete This Branch Only
-              </button>
+                <Trash2 size="0.8125rem" />{localizeUi("ui.layout.chatsidebar.deleteThisBranchOnly")}</button>
               <button
                 onClick={() => {
                   if (deleteTarget.groupId) {
@@ -1517,9 +1517,7 @@ export function ChatSidebar() {
                 }}
                 className="mari-chrome-control mari-chrome-control--primary w-full text-xs"
               >
-                <Trash2 size="0.8125rem" />
-                Delete All {deleteTarget.branchCount} Branches
-              </button>
+                <Trash2 size="0.8125rem" />{localizeUi("ui.characters.spritestab.deleteAll")} {deleteTarget.branchCount} {localizeUi("ui.layout.chatsidebar.branches_f578227")}</button>
             </div>
           </div>
         )}
@@ -1552,6 +1550,7 @@ function FolderRow({
   draggedChatId: string | null;
   onDropChat: (chatIds: string[], folderId: string | null) => void;
 }) {
+  const { t: localizeUi } = useUiTranslation();
   const dragControls = useDragControls();
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(folder.name);
@@ -1626,8 +1625,8 @@ function FolderRow({
           role="button"
           tabIndex={0}
           aria-expanded={isExpanded}
-          aria-label={`${isExpanded ? "Collapse" : "Expand"} folder ${folder.name}. Double-tap or press F2 to rename.`}
-          title="Double-click, double-tap, or press F2 to rename."
+          aria-label={localizeUi("ui.layout.folderrow.value1FolderValue2DoubleTapOrPressF2To", { value1: isExpanded ?localizeUi("ui.panels.ttsconfigcard.collapse") :localizeUi("ui.panels.ttsconfigcard.expand"), value2: folder.name })}
+          title={localizeUi("ui.panels.backgroundpicker.doubleClickDoubleTapOrPressF2ToRename")}
           onClick={(e) =>
             handleFolderRenameGesture(folder.id, e, {
               onSingleClick: () => {
@@ -1748,6 +1747,7 @@ const STATUS_OPTIONS: Array<{
 ];
 
 function UserStatusFooter() {
+  const { t: localizeUi } = useUiTranslation();
   const userStatus = useUIStore((s) => s.userStatus);
   const userActivity = useUIStore((s) => s.userActivity);
   const recentUserActivities = useUIStore((s) => s.recentUserActivities);
@@ -1819,9 +1819,7 @@ function UserStatusFooter() {
       )}
       {activityFocused && !open && recentActivitySuggestions.length > 0 && (
         <div className="absolute bottom-full left-2 right-2 mb-1 rounded-xl bg-[var(--popover)] p-1.5 shadow-xl ring-1 ring-[var(--border)]/40">
-          <div className="px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
-            Recent status
-          </div>
+          <div className="px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.layout.userstatusfooter.recentStatus")}</div>
           {recentActivitySuggestions.map((activity) => (
             <button
               key={activity}
@@ -1840,8 +1838,8 @@ function UserStatusFooter() {
         <button
           onClick={() => setOpen((v) => !v)}
           className="mari-chrome-control mari-chrome-control--small min-w-0 shrink-0 px-2 py-1.5 max-md:h-9 max-md:min-h-9"
-          title="Change activity status"
-          aria-label="Change activity status"
+          title={localizeUi("ui.layout.userstatusfooter.changeActivityStatus")}
+          aria-label={localizeUi("ui.layout.userstatusfooter.changeActivityStatus")}
         >
           <span className={`h-2 w-2 shrink-0 rounded-full ${current.color}`} />
           <span className="mari-chrome-text max-w-20 truncate text-xs">{current.label}</span>
@@ -1863,8 +1861,8 @@ function UserStatusFooter() {
             }
           }}
           maxLength={120}
-          placeholder="What are you doing?"
-          aria-label="Custom activity"
+          placeholder={localizeUi("ui.layout.userstatusfooter.whatAreYouDoing")}
+          aria-label={localizeUi("ui.layout.userstatusfooter.customActivity")}
           className="mari-chrome-field mari-chrome-field--compact min-w-0 flex-1 px-2 py-1.5 text-xs max-md:h-9 max-md:min-h-9"
         />
       </div>

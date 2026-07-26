@@ -1,4 +1,8 @@
-import { isOpenAIGpt56Model } from "@marinara-engine/shared";
+import {
+  isOpenAIGpt56Model,
+  NOODLE_PRIVATE_POST_CONTENT_MAX_LENGTH,
+  NOODLE_PRIVATE_POST_TITLE_MAX_LENGTH,
+} from "@marinara-engine/shared";
 
 export const NOODLE_JSON_OUTPUT_HEADING = "# JSON Output Format";
 
@@ -104,15 +108,53 @@ const profilesSchema = {
   additionalProperties: false,
 } as const;
 
+const privatePostSchema = {
+  type: "object",
+  properties: {
+    title: { type: ["string", "null"], maxLength: NOODLE_PRIVATE_POST_TITLE_MAX_LENGTH },
+    content: { type: "string", maxLength: NOODLE_PRIVATE_POST_CONTENT_MAX_LENGTH },
+  },
+  required: ["title", "content"],
+  additionalProperties: false,
+} as const;
+
+const privateProfileSchema = {
+  type: "object",
+  properties: {
+    displayName: { type: "string" },
+    handle: { type: "string" },
+    bio: { type: "string" },
+    stagePersonality: { type: "string" },
+    disclosureMode: { type: "string", enum: ["open", "hinted", "secret"] },
+  },
+  required: ["displayName", "handle", "bio", "stagePersonality", "disclosureMode"],
+  additionalProperties: false,
+} as const;
+
 export function noodleResponseFormat(
   model: string,
-  kind: "timeline" | "profiles",
+  kind: "timeline" | "profiles" | "private_post" | "private_profile",
 ): { type: string; [key: string]: unknown } {
   if (!isOpenAIGpt56Model(model)) return { type: "json_object" };
+  const schema =
+    kind === "timeline"
+      ? timelineSchema
+      : kind === "profiles"
+        ? profilesSchema
+        : kind === "private_profile"
+          ? privateProfileSchema
+          : privatePostSchema;
   return {
     type: "json_schema",
-    name: kind === "timeline" ? "noodle_timeline" : "noodle_profiles",
-    schema: kind === "timeline" ? timelineSchema : profilesSchema,
+    name:
+      kind === "timeline"
+        ? "noodle_timeline"
+        : kind === "profiles"
+          ? "noodle_profiles"
+          : kind === "private_profile"
+            ? "noodler_private_profile"
+            : "noodler_private_post",
+    schema,
     strict: true,
   };
 }

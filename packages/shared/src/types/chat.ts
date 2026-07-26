@@ -7,6 +7,9 @@ import type { GenerationGuideSource } from "../utils/generation-guide.js";
 import type { HapticFeedbackSensitivity } from "./haptic.js";
 import type { CustomEmojiSelectionPrefs } from "../schemas/custom-emoji.schema.js";
 import type { DiceRollResult } from "./game.js";
+import type { SpotifySourceType } from "./spotify.js";
+
+export type { SpotifySourceType } from "./spotify.js";
 
 /** The four primary chat modes the engine supports. */
 export type ChatMode = "conversation" | "roleplay" | "visual_novel" | "game";
@@ -16,9 +19,6 @@ export type GroupChatMode = "merged" | "individual";
 
 /** How individual-mode group chats decide response order. */
 export type GroupResponseOrder = "sequential" | "smart" | "manual";
-
-/** Spotify source constraints used by Music DJ. */
-export type SpotifySourceType = "liked" | "playlist" | "artist" | "any";
 
 export interface KnowledgeAgentSourceSettings {
   /** When true/omitted, this agent uses the chat's active lorebooks unless fixed sources are selected. */
@@ -69,10 +69,8 @@ export const CONVERSATION_COMMAND_AGENT_IDS: Partial<Record<ConversationCommandK
 
 export type ConversationPresenceStatus = "online" | "idle" | "dnd" | "offline";
 
-export type ConversationManualPresenceStatus = ConversationPresenceStatus;
-
 export interface ConversationStatusOverride {
-  status: ConversationManualPresenceStatus;
+  status: ConversationPresenceStatus;
   activity?: string | null;
   createdAt: string;
   expiresAt?: string | null;
@@ -211,12 +209,20 @@ export interface ChatMemoryChunk {
 }
 
 /**
- * Bounds for `ChatMetadata.summaryTailMessages` — the single source of truth for
- * the tail limits, shared by the server resolver (read) and the popover slider
- * (write) so display and persistence can't drift. `DEFAULT` applies only when the
- * value is unset; an explicit `MIN` (0) means "hide the whole batch".
+ * Defaults for `ChatMetadata.summaryTailMessages`. `DEFAULT` applies only when
+ * the value is unset; an explicit `MIN` (0) means "hide the whole batch".
+ * There is intentionally no upper limit because the user controls the context
+ * and model budget for this local app.
  */
-export const SUMMARY_TAIL_MESSAGES = { MIN: 0, MAX: 50, DEFAULT: 10 } as const;
+export const SUMMARY_TAIL_MESSAGES = { MIN: 0, DEFAULT: 10 } as const;
+
+export function normalizeSummaryTailMessages(value: unknown): number {
+  const { MIN, DEFAULT } = SUMMARY_TAIL_MESSAGES;
+  if (value === undefined || value === null) return DEFAULT;
+  const parsed = Math.floor(Number(value));
+  if (!Number.isFinite(parsed) || parsed < MIN) return MIN;
+  return parsed;
+}
 export const CHAT_SUMMARY_OUTPUT_TOKENS = { MIN: 1, MAX: 32768, DEFAULT: 4096 } as const;
 
 export type GameStoryboardViewerDisplayMode = "floating" | "background";
@@ -270,6 +276,12 @@ export interface ChatMetadata {
   illustratorUseAvatarReferences?: boolean;
   /** Optional per-chat LLM connection override used only to write Illustrator/selfie image prompts. */
   illustratorPromptConnectionId?: string | null;
+  /** Optional per-chat image generation connection override used by Illustrator. */
+  illustratorImageConnectionId?: string | null;
+  /** Number of image variants generated for each Illustrator request. */
+  illustratorImagesPerGeneration?: number;
+  /** Whether Roleplay Illustrator may generate and activate a reusable background after a scene-location change. */
+  illustratorAutoBackgroundsEnabled?: boolean;
   /** Whether Conversation selfie commands should send the matching character avatar as a reference image. */
   selfieUseAvatarReferences?: boolean;
   /** Whether Conversation selfie commands should append matched character card appearance text to image prompts. */
@@ -353,9 +365,7 @@ export interface ChatMetadata {
   spritePlacements?: Record<string, SpritePlacement>;
   /** When true, roleplay message avatars use the per-message Expression Engine sprite when one is available. */
   expressionAvatarsEnabled?: boolean;
-  /** When true, a shared group scenario replaces individual character card scenarios */
-  groupScenarioOverride?: boolean;
-  /** The shared scenario text used when groupScenarioOverride is enabled */
+  /** Non-empty text replaces individual character card scenarios for this group chat. */
   groupScenarioText?: string;
   /** Prose Guardian per-chat banned words/settings applied to the rewrite prompt. */
   proseGuardianBannedWords?: string | null;
@@ -395,8 +405,20 @@ export interface ChatMetadata {
   impersonatePrompt?: string | null;
   /** Show a manual draft translation button beside the send control. */
   showInputTranslateButton?: boolean;
-  /** Optional per-chat AI translation system prompt override. Missing or blank uses the default prompt. */
+  /** Legacy shared translation target. Directional targets fall back to this value. */
+  translationTargetLang?: string;
+  /** Target language used when translating the user's outgoing draft. */
+  translationInputTargetLang?: string;
+  /** Target language used when translating incoming assistant responses. */
+  translationOutputTargetLang?: string;
+  /** Legacy shared AI translation prompt. Directional prompts fall back to this value. */
   translationPrompt?: string | null;
+  /** AI system prompt for outgoing draft translation. Supports {{targetLanguage}}. */
+  translationInputPrompt?: string | null;
+  /** AI system prompt for incoming response translation. Supports {{targetLanguage}}. */
+  translationOutputPrompt?: string | null;
+  /** Show only the translated text in place of the original message once a translation exists. */
+  translationDisplayOnly?: boolean;
   /** Allow roleplay characters to create direct-message conversation chats with hidden [dm] commands. */
   roleplayDmCommandsEnabled?: boolean;
   /** Chat-scoped Intiface Central WebSocket URL for haptic manual and auto-connect. */
@@ -526,6 +548,8 @@ export interface ChatMetadata {
   gameLastIllustrationTag?: string;
   /** Connection used for Game Mode scene-video generation. */
   gameVideoConnectionId?: string | null;
+  /** Master visibility/runtime switch for manual Game Mode scene videos. */
+  gameSceneVideosEnabled?: boolean;
   /** Selected Game Mode scene/storyboard video prompt template. */
   gameVideoPromptTemplateId?: string | null;
   /** Selected Game Mode prompt template for storyboard keyframe clips only. */
@@ -540,6 +564,8 @@ export interface ChatMetadata {
   gameStoryboardAutoIllustrationsEnabled?: boolean;
   /** When true, completed Game Mode GM turns automatically create storyboard keyframe videos. */
   gameStoryboardAutoGenerationEnabled?: boolean;
+  /** Master visibility/runtime switch for Game Mode storyboard controls. */
+  gameStoryboardsEnabled?: boolean;
   /** Target number of Game Mode storyboard keyframes to create per GM turn. */
   gameStoryboardKeyframeCount?: number;
   /** Per-chat storyboard animation clip duration in seconds. Null/omitted uses Video Generation settings. */
@@ -618,7 +644,7 @@ export interface ChatMetadata {
    * gist. In roleplay/visual-novel mode it is the protected tail for
    * `hideSummarisedMessages`: the last N messages stay visible (never hidden)
    * when the auto-summary hides the rest. 0 disables (hide the whole batch).
-   * Valid range: 0-50. Default: 10.
+   * Any non-negative whole number is accepted. Default: 10.
    */
   summaryTailMessages?: number;
   /** When true or omitted, prior provider reasoning metadata is not replayed into future prompts. */
@@ -745,6 +771,8 @@ export interface MessageExtra {
   hiddenFromUser?: boolean;
   /** When true, the visible message is excluded from future AI prompt context */
   hiddenFromAI?: boolean;
+  /** Character IDs whose generation context excludes this message. Global hiddenFromAI takes precedence. */
+  hiddenFromAICharacterIds?: string[];
   /** When true, Roleplay renders this generated assistant turn as a fresh bubble instead of grouping with the previous assistant turn. */
   startsNewAssistantBubble?: boolean;
   /** Structured dice roll payload rendered by the chat UI. */
@@ -806,6 +834,8 @@ export interface GenerateRequest {
   continueMessageId?: string | null;
   /** Override connection for this generation */
   connectionId: string | null;
+  /** Background currently displayed on the active chat surface. */
+  currentBackground?: string | null;
   /** Validated owner-mode movement committed with the user turn. */
   pendingSpatialTransition?: import("./spatial-context.js").PendingSpatialTransition | null;
   /** One-shot attachments sent with the user message. */

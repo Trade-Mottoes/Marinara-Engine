@@ -72,6 +72,18 @@ Official downloadable agent and capability-package sources live in the separate 
 
 Marinara Engine owns the host integration: package loading, capability APIs and shared contracts, Engine UI/settings, storage, provider/model routing, orchestration, and compatibility handling. A fix can therefore mention or affect a downloadable agent while still belonging in Engine when it changes only how the host loads, configures, or executes the package. Determine the owning repository before opening an issue, branch, or PR, and split cross-repository changes when both package content and host integration need updates.
 
+## Prompt Leaf Content Is Verbatim (Decision + Threat Model)
+
+**Invariant:** what the model receives inside a prompt section equals what the user typed. Prompt *leaf* content — character card fields, persona, lorebook entries, memories, scene text, example dialogue — is passed to the model **verbatim**. Do not HTML-escape `<`, `>`, or `&` in this content. Users legitimately organize cards and lorebooks with angle-bracket / HTML-style tags (`<thinking>`, `<scenario>`, `<div>`), and those must reach the model as written.
+
+**Why this is safe.** Marinara is a local, single-user tool. The person who authors or imports a card is the same person any "injection" in that card would target — so the worst realistic outcome of an unescaped tag is the model role-playing something odd, which the user sees in their own chat and fixes by editing their own card. That is a rare, self-inflicted, self-correcting annoyance, not a security boundary. An LLM also does not parse the prompt as an XML document, so a stray `<` cannot "break out" of a section the way it would in a real parser — escaping it only corrupts text. Escaping traded that non-threat for a constant, real harm (mangled cards, broken roleplay HTML, wasted tokens).
+
+**Structure is separate from content.** The framework's own section wrappers (`<description>…</description>`, `<last_message>…`, etc.) are emitted by `wrapContent` *around* leaf content, from fixed section names. Verbatim content therefore cannot alter structural tags; it only changes what sits inside them.
+
+**What stays escaped (do not "harmonize" these back into the leaf path).** The agent value/attribute escapers — `escapeXml` / `escapeXmlAttribute` in `agent-executor.ts` and the local escaper in `knowledge-router.ts` — escape dynamic values into XML *attributes* and into strict, machine-parsed agent output (world-state documents, entry catalogs). Those are genuinely parsed downstream, where a stray `"` or `<` breaks an attribute or element, so they must stay escaped. Note that `agent-executor.ts` also escapes some of the same card fields into element *content* of that parsed document — a different consumer with different rules. It is **not** a reason to re-escape the main prompt path.
+
+**If you are about to re-add escaping here: don't.** It has been tried repeatedly (see the flip-flop history in `CHANGELOG.md` and the header comment in `packages/server/src/services/prompt/prompt-escaping.ts`), it corrupts legitimate cards, and it protects against nothing in this deployment model. If a future multi-tenant or shared-marketplace deployment ever changes the threat model, the correct response is a validation/consent step at the import boundary — not silent per-token escaping of everyone's content at prompt-assembly time. Check with a maintainer before changing this.
+
 ## Validation
 
 Baseline validation:
@@ -185,6 +197,23 @@ The overlay is not a substitute for this guide. When instructions conflict, foll
 - `docs/TROUBLESHOOTING.md` collects common user-facing issues and fixes.
 - `docs/FAQ.md` is the user-facing FAQ for common questions like LAN access.
 - If a change makes any existing doc misleading, fix that doc in the same PR.
+
+### Translated documentation
+
+- Translations of `docs/` live on the [`docs-i18n`](https://github.com/Pasta-Devs/Marinara-Engine/tree/docs-i18n) branch as one folder per language (`es/`, …), mirroring the English folder and file names 1:1, each with a generated `manifest.json`. The app downloads the selected language pack into its data folder on demand (Settings → General → Documentation Language); guides without a translation fall back to English with an `EN` badge, so features are never blocked on translations.
+- When a PR adds, renames, deletes, or meaningfully edits a file under `docs/`, update every language folder on `docs-i18n` to match — or, if you cannot translate, open a follow-up issue titled `[docs-i18n] <affected paths>` so translators can catch up. Renames and deletions MUST be mirrored on `docs-i18n`: a translation left at an old path is silently ignored by the app.
+- This applies to AI-assisted PRs too. If an AI assistant writes or updates a feature, instruct it that the English docs change lands in the same PR and the translated packs (or the `[docs-i18n]` follow-up issue) must cover every language currently on `docs-i18n`.
+- Translate prose, headings, table text, and link text only. Code blocks, inline code, file paths, URLs, and link targets (including `#fragments`) stay byte-identical to English, and every file keeps its leading `# ` heading. For Spanish, use neutral international Spanish ("tú", no regionalisms) and keep in-app UI labels in English bold with a one-time Spanish gloss.
+- After editing a pack, run `node scripts/docs-i18n/build-manifest.mjs <pack-dir>` to refresh hashes, then `node scripts/docs-i18n/validate-pack.mjs <pack-dir>` from the Engine repo root, before committing to `docs-i18n`.
+
+## Localization
+
+UI translations live in one JSON file per locale and fall back to the canonical English catalog. See
+[`docs/development/localization.md`](docs/development/localization.md) for the translation boundary, file format,
+semantic-key conventions, downloadable Agent handoff, and validation command.
+
+Keep prompts, authored content, identifiers, protocol values, and persisted machine values out of UI localization.
+Run `pnpm localization:check` whenever a locale file or localization key changes.
 
 ## Versioning and Releases
 

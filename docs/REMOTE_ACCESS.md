@@ -174,7 +174,7 @@ You need a certificate and key before setting `SSL_CERT` and `SSL_KEY`. You can 
 
 ## Admin Access and privileged actions
 
-Some actions are extra sensitive: clearing data, creating or downloading backups, importing and exporting profiles, installing themes or extensions, and installing the Local Model runtime. These need a separate shared secret called the admin secret, on top of whichever access option you chose above.
+Some actions are extra sensitive: clearing data, creating or downloading backups, importing and exporting profiles, installing themes, and installing the Local Model runtime. These need a separate shared secret called the admin secret, on top of whichever access option you chose above.
 
 On the loopback machine, these actions usually work with no admin secret. From a remote device, you need to set the secret up. Follow these steps.
 
@@ -211,6 +211,14 @@ To fix it, add your address to the trusted list in `.env`:
 ```env
 CSRF_TRUSTED_ORIGINS=https://chat.example.com,http://203.0.113.10:7831
 ```
+
+When you use a public or reverse-proxy domain, also allow the hostname:
+
+```env
+TRUSTED_HOSTS=chat.example.com
+```
+
+Direct LAN, Tailscale, IPv4, and IPv6 addresses do not need `TRUSTED_HOSTS`. Local `.local`/`.home.arpa` names and single-label machine names are accepted automatically. An exact hostname already listed in `CSRF_TRUSTED_ORIGINS` is accepted too.
 
 Loopback, normal LAN addresses, Tailscale (`100.64.0.0/10`), and Docker bridge (`172.16.0.0/12`) origins are trusted automatically. You only need to list public IP addresses and domain names. The change takes effect within a couple of seconds, no restart needed.
 

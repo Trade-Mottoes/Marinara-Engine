@@ -13,6 +13,7 @@ import type {
 import { useFeaturedCharacterCards } from "../hooks/use-featured-character-cards";
 import { useTrackerMutations } from "../hooks/use-tracker-mutations";
 import { useTrackerRerun } from "../hooks/use-tracker-rerun";
+import type { PersonaPortraitSaveSnapshot } from "../hooks/use-persona-portrait-save";
 import { TRACKER_SECTION_AGENT_TYPES, TRACKER_SECTION_RERUN_TITLES } from "../lib/tracker-panel.constants";
 import type { TrackerPanelSection, TrackerSpriteLookup } from "../tracker-panel.types";
 import { SectionIconButton } from "./controls/SectionControls";
@@ -25,7 +26,6 @@ import { WorldStatePanel } from "./sections/WorldStatePanel";
 export function TrackerSectionList({
   activeChatId,
   activePersona,
-  autoGenerateCharacterAvatars,
   characterSpriteLookup,
   characterTrackerConfig,
   characterTrackerSettings,
@@ -49,11 +49,11 @@ export function TrackerSectionList({
   toggleTrackerPanelSectionCollapsed,
   deleteMode,
   addMode,
-  hideMode,
+  queuePersonaPortraitSave,
+  flushPersonaPortraitSave,
 }: {
   activeChatId: string;
   activePersona: Persona | null;
-  autoGenerateCharacterAvatars: boolean;
   characterSpriteLookup: TrackerSpriteLookup;
   characterTrackerConfig: AgentConfigRow | null;
   characterTrackerSettings: Record<string, unknown>;
@@ -77,9 +77,11 @@ export function TrackerSectionList({
   toggleTrackerPanelSectionCollapsed: (section: TrackerPanelSection) => void;
   deleteMode: boolean;
   addMode: boolean;
-  hideMode: boolean;
+  queuePersonaPortraitSave: (snapshot: PersonaPortraitSaveSnapshot) => void;
+  flushPersonaPortraitSave: (personaId: string) => void;
 }) {
   const updateAgent = useUpdateAgent();
+  const autoGenerateCharacterAvatars = characterTrackerSettings.autoGenerateAvatars === true;
   const { featuredCharacterCards, removeFeaturedCharacterCard, toggleFeaturedCharacterCard } =
     useFeaturedCharacterCards({
       activeChatId,
@@ -217,6 +219,8 @@ export function TrackerSectionList({
             onRemoveInventoryItem={removeInventoryItem}
             deleteMode={deleteMode}
             addMode={addMode}
+            queuePersonaPortraitSave={queuePersonaPortraitSave}
+            flushPersonaPortraitSave={flushPersonaPortraitSave}
             collapsed={isPanelCollapsed("persona")}
             onToggleCollapsed={() => toggleTrackerPanelSectionCollapsed("persona")}
           />
@@ -245,7 +249,6 @@ export function TrackerSectionList({
             onToggleFeatured={toggleFeaturedCharacterCard}
             deleteMode={deleteMode}
             addMode={addMode}
-            hideMode={hideMode}
             collapsed={isPanelCollapsed("characters")}
             onToggleCollapsed={() => toggleTrackerPanelSectionCollapsed("characters")}
           />

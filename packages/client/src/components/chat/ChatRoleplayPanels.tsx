@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { TFunction } from "i18next";
 import {
   AlertTriangle,
   BookOpen,
@@ -41,27 +42,28 @@ import {
   ROLEPLAY_POPOVER_SUBTITLE,
   ROLEPLAY_POPOVER_TITLE,
 } from "./roleplay-popover-styles";
+import { useTranslation as useUiTranslation } from "react-i18next";
 
 type LorebookEntryStatus = "normal" | "constant" | "selective";
 
 const LOREBOOK_ENTRY_STATUS_STYLE: Record<
   LorebookEntryStatus,
-  { label: string; dot: string; row: string; badge: string }
+  { labelKey: string; dot: string; row: string; badge: string }
 > = {
   normal: {
-    label: "NORMAL",
+    labelKey: "chat.activeContext.status.normal",
     dot: "bg-emerald-400",
     row: "border border-emerald-400/20 bg-emerald-400/10 hover:bg-emerald-400/15",
     badge: "bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/20",
   },
   constant: {
-    label: "CONST",
+    labelKey: "chat.activeContext.status.constant",
     dot: "bg-yellow-300",
     row: "border border-yellow-300/25 bg-yellow-300/10 hover:bg-yellow-300/15",
     badge: "bg-yellow-300/15 text-yellow-200 ring-1 ring-yellow-300/20",
   },
   selective: {
-    label: "SELECT",
+    labelKey: "chat.activeContext.status.selective",
     dot: "bg-red-400",
     row: "border border-red-400/25 bg-red-400/10 hover:bg-red-400/15",
     badge: "bg-red-400/15 text-red-200 ring-1 ring-red-400/20",
@@ -83,6 +85,13 @@ function parseSemanticScore(matchedKeys: string[]): number | null {
 
 function formatSemanticScore(score: number | null | undefined) {
   return typeof score === "number" && Number.isFinite(score) ? score.toFixed(3) : null;
+}
+
+function formatActivationSource(
+  source: "current_location" | "keyword" | "semantic" | "constant" | "sticky" | "recursive",
+  t: TFunction,
+) {
+  return t(`chat.activeContext.source.${source}`);
 }
 
 function ActiveLorebookEntryRow({
@@ -112,6 +121,7 @@ function ActiveLorebookEntryRow({
   onToggleDisable: () => void;
   onQuickEdit: () => void;
 }) {
+  const { t: localizeUi } = useUiTranslation();
   const [expanded, setExpanded] = useState(false);
   const status = getLorebookEntryStatus(entry);
   const statusStyle = LOREBOOK_ENTRY_STATUS_STYLE[status];
@@ -142,23 +152,23 @@ function ActiveLorebookEntryRow({
           {entry.name}
         </span>
         <span className={cn("shrink-0 rounded px-1 py-0.5 text-[0.5rem] font-semibold", statusStyle.badge)}>
-          {statusStyle.label}
+          {localizeUi(statusStyle.labelKey)}
         </span>
         {entry.pinned && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-violet-200 ring-1 ring-violet-400/25">
-            <Pin size="0.55rem" /> Pinned
-          </span>
+            <Pin size="0.55rem" /> {localizeUi("ui.chat.activelorebookentryrow.pinned")}</span>
         )}
         {isSemanticMatch && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[0.5rem] font-semibold text-cyan-100 ring-1 ring-cyan-300/25">
             <Sparkles size="0.55rem" />
-            Vector{semanticScoreLabel ? ` ${semanticScoreLabel}` : ""}
+            {semanticScoreLabel
+              ? localizeUi("chat.activeContext.vectorScore", { score: semanticScoreLabel })
+              : localizeUi("ui.chat.activelorebookentryrow.vector")}
           </span>
         )}
         {isCurrentLocation && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-sky-200 ring-1 ring-sky-400/25">
-            <MapPin size="0.55rem" /> Location
-          </span>
+            <MapPin size="0.55rem" /> {localizeUi("ui.noodle.noodleprofilesurface.location")}</span>
         )}
         <span className="ml-auto shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">#{entry.order}</span>
         <button
@@ -172,8 +182,8 @@ function ActiveLorebookEntryRow({
             onTogglePin();
           }}
           aria-pressed={entry.pinned === true}
-          aria-label={entry.pinned ? `Unpin ${entry.name}` : `Pin ${entry.name} to every generation in this chat`}
-          title={entry.pinned ? "Unpin from this chat" : "Pin to this chat — always active, no keyword needed"}
+          aria-label={entry.pinned ?localizeUi("ui.chat.activelorebookentryrow.unpinValue1", { value1: entry.name }) :localizeUi("ui.chat.activelorebookentryrow.pinValue1ToEveryGenerationInThisChat", { value1: entry.name })}
+          title={entry.pinned ?localizeUi("ui.chat.activelorebookentryrow.unpinFromThisChat") :localizeUi("ui.chat.activelorebookentryrow.pinToThisChatAlwaysActiveNoKeywordNeeded")}
         >
           <Pin size="0.7rem" />
         </button>
@@ -188,8 +198,8 @@ function ActiveLorebookEntryRow({
             onToggleDisable();
           }}
           aria-pressed={entry.disabled === true}
-          aria-label={entry.disabled ? `Re-enable ${entry.name}` : `Disable ${entry.name} for this chat`}
-          title={entry.disabled ? "Re-enable for this chat" : "Disable for this chat only"}
+          aria-label={entry.disabled ?localizeUi("ui.chat.activelorebookentryrow.reEnableValue1", { value1: entry.name }) :localizeUi("ui.chat.activelorebookentryrow.disableValue1ForThisChat", { value1: entry.name })}
+          title={entry.disabled ?localizeUi("ui.chat.activelorebookentryrow.reEnableForThisChat") :localizeUi("ui.chat.activelorebookentryrow.disableForThisChatOnly")}
         >
           {entry.disabled ? <EyeOff size="0.7rem" /> : <Eye size="0.7rem" />}
         </button>
@@ -200,8 +210,8 @@ function ActiveLorebookEntryRow({
             event.stopPropagation();
             onQuickEdit();
           }}
-          aria-label={`Quick-edit ${entry.name}`}
-          title="Quick-edit this entry's keys and content"
+          aria-label={localizeUi("ui.chat.activelorebookentryrow.quickEditValue1", { value1: entry.name })}
+          title={localizeUi("ui.chat.activelorebookentryrow.quickEditThisEntrySKeysAndContent")}
         >
           <Pencil size="0.7rem" />
         </button>
@@ -212,48 +222,50 @@ function ActiveLorebookEntryRow({
             event.stopPropagation();
             useUIStore.getState().openLorebookDetail(entry.lorebookId);
           }}
-          aria-label={`Open ${entry.name} in ${entry.lorebookName}`}
-        >
-          Open
-        </button>
+          aria-label={localizeUi("chat.activeContext.openEntry", {
+            entry: entry.name,
+            lorebook: entry.lorebookName,
+          })}
+        >{localizeUi("ui.chat.activelorebookentryrow.open")}</button>
       </div>
       <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">
-        {entry.lorebookName} · {entry.activationSources.map((source) => source.replaceAll("_", " ")).join(", ")}
+        {entry.lorebookName} ·{" "}
+        {entry.activationSources.map((source) => formatActivationSource(source, localizeUi)).join(", ")}
       </p>
       {entry.keys.length > 0 && (
-        <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">
-          Keys: {entry.keys.slice(0, 5).join(", ")}
+        <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">{localizeUi("ui.characters.lorebooktab.keys")} {entry.keys.slice(0, 5).join(", ")}
           {entry.keys.length > 5 && ` +${entry.keys.length - 5}`}
         </p>
       )}
       {visibleMatchedKeys.length > 0 && (
-        <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">
-          Matched: {visibleMatchedKeys.slice(0, 5).join(", ")}
+        <p className="mt-0.5 truncate text-[0.625rem] text-[var(--muted-foreground)]">{localizeUi("ui.chat.activelorebookentryrow.matched")} {visibleMatchedKeys.slice(0, 5).join(", ")}
           {visibleMatchedKeys.length > 5 && ` +${visibleMatchedKeys.length - 5}`}
         </p>
       )}
       {isSemanticMatch && (
         <p className="mt-0.5 truncate text-[0.625rem] text-cyan-100/75">
-          Semantic vector match{semanticScoreLabel ? `: ${semanticScoreLabel}` : ""}
+          {semanticScoreLabel
+            ? localizeUi("chat.activeContext.semanticMatchScore", { score: semanticScoreLabel })
+            : localizeUi("ui.chat.activelorebookentryrow.semanticVectorMatch")}
         </p>
       )}
       {expanded && (
         <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-[var(--border)] pt-1.5 text-[0.6875rem] leading-relaxed text-[var(--muted-foreground)]">
-          {entry.content || "(empty)"}
+          {entry.content || localizeUi("chat.activeContext.emptyEntry")}
         </p>
       )}
     </div>
   );
 }
 
-function formatBudgetName(blockedBy: BudgetSkippedLorebookEntry["blockedBy"]) {
-  if (blockedBy === "lorebook") return "lorebook budget";
-  if (blockedBy === "chat") return "chat budget";
-  if (blockedBy === "location") return "current-location context cap";
-  return "lorebook and chat budgets";
+function formatBudgetName(blockedBy: BudgetSkippedLorebookEntry["blockedBy"], t: TFunction) {
+  if (blockedBy === "lorebook") return t("chat.activeContext.budget.lorebook");
+  if (blockedBy === "chat") return t("chat.activeContext.budget.chat");
+  if (blockedBy === "location") return t("chat.activeContext.budget.location");
+  return t("chat.activeContext.budget.both");
 }
 
-function formatBudgetCap(entry: BudgetSkippedLorebookEntry) {
+function formatBudgetCap(entry: BudgetSkippedLorebookEntry, t: TFunction) {
   if (entry.blockedBy === "lorebook") {
     return `${entry.lorebookUsedTokens.toLocaleString()} / ${entry.lorebookBudget.toLocaleString()}`;
   }
@@ -261,14 +273,20 @@ function formatBudgetCap(entry: BudgetSkippedLorebookEntry) {
     return `${entry.chatUsedTokens.toLocaleString()} / ${entry.chatBudget.toLocaleString()}`;
   }
   if (entry.blockedBy === "location") {
-    return `${entry.chatUsedTokens.toLocaleString()} tokens used before the location cap`;
+    return t("chat.activeContext.budget.locationUsage", {
+      count: entry.chatUsedTokens.toLocaleString(),
+    });
   }
-  const lorebookPart = `${entry.lorebookUsedTokens.toLocaleString()} / ${entry.lorebookBudget.toLocaleString()} lorebook`;
-  const chatPart = `${entry.chatUsedTokens.toLocaleString()} / ${entry.chatBudget.toLocaleString()} chat`;
-  return `${lorebookPart}, ${chatPart}`;
+  return t("chat.activeContext.budget.combinedUsage", {
+    lorebookUsed: entry.lorebookUsedTokens.toLocaleString(),
+    lorebookBudget: entry.lorebookBudget.toLocaleString(),
+    chatUsed: entry.chatUsedTokens.toLocaleString(),
+    chatBudget: entry.chatBudget.toLocaleString(),
+  });
 }
 
 function BudgetSkippedEntryRow({ entry }: { entry: BudgetSkippedLorebookEntry }) {
+  const { t: localizeUi } = useUiTranslation();
   const [expanded, setExpanded] = useState(false);
   const semanticScore = entry.semanticScore ?? parseSemanticScore(entry.matchedKeys);
   const semanticScoreLabel = formatSemanticScore(semanticScore);
@@ -286,23 +304,28 @@ function BudgetSkippedEntryRow({ entry }: { entry: BudgetSkippedLorebookEntry })
         {isSemanticMatch && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[0.5rem] font-semibold text-cyan-100 ring-1 ring-cyan-300/25">
             <Sparkles size="0.55rem" />
-            Vector{semanticScoreLabel ? ` ${semanticScoreLabel}` : ""}
+            {semanticScoreLabel
+              ? localizeUi("chat.activeContext.vectorScore", { score: semanticScoreLabel })
+              : localizeUi("ui.chat.activelorebookentryrow.vector")}
           </span>
         )}
         <span className="shrink-0 text-[0.625rem] text-amber-200/70">~{entry.estimatedTokens.toLocaleString()}</span>
       </div>
       <p className="mt-0.5 truncate pl-5 text-[0.625rem] text-amber-100/70">
-        {entry.lorebookName} blocked by {formatBudgetName(entry.blockedBy)}
+        {entry.lorebookName} {localizeUi("ui.chat.budgetskippedentryrow.blockedBy")}{" "}
+        {formatBudgetName(entry.blockedBy, localizeUi)}
       </p>
-      <p className="mt-0.5 truncate pl-5 text-[0.625rem] text-amber-100/60">
-        Sources: {entry.activationSources.map((source) => source.replaceAll("_", " ")).join(", ")}
+      <p className="mt-0.5 truncate pl-5 text-[0.625rem] text-amber-100/60">{localizeUi("ui.chat.budgetskippedentryrow.sources")}{" "}
+        {entry.activationSources.map((source) => formatActivationSource(source, localizeUi)).join(", ")}
       </p>
       {expanded && (
         <div className="mt-1.5 space-y-1 border-t border-amber-500/20 pt-1.5 pl-5 text-[0.625rem] leading-relaxed text-amber-50/75">
-          <p>Matched: {entry.matchedKeys.length > 0 ? entry.matchedKeys.slice(0, 5).join(", ") : "No key recorded"}</p>
-          {isSemanticMatch && <p>Semantic vector score: {semanticScoreLabel ?? "matched"}</p>}
-          <p>Entry estimate: ~{entry.estimatedTokens.toLocaleString()} tokens</p>
-          <p>Budget used before entry: {formatBudgetCap(entry)}</p>
+          <p>{localizeUi("ui.chat.activelorebookentryrow.matched")} {entry.matchedKeys.length > 0 ? entry.matchedKeys.slice(0, 5).join(", ") :localizeUi("ui.chat.budgetskippedentryrow.noKeyRecorded")}</p>
+          {isSemanticMatch && <p>{localizeUi("ui.chat.budgetskippedentryrow.semanticVectorScore")}{" "}
+            {semanticScoreLabel ?? localizeUi("chat.activeContext.matched")}</p>}
+          <p>{localizeUi("ui.chat.budgetskippedentryrow.entryEstimate")}{entry.estimatedTokens.toLocaleString()} {localizeUi("ui.agents.agenteditor.tokens")}</p>
+          <p>{localizeUi("ui.chat.budgetskippedentryrow.budgetUsedBeforeEntry")}{" "}
+            {formatBudgetCap(entry, localizeUi)}</p>
         </div>
       )}
     </button>
@@ -310,6 +333,7 @@ function BudgetSkippedEntryRow({ entry }: { entry: BudgetSkippedLorebookEntry })
 }
 
 function BudgetSkippedEntriesNotice({ entries }: { entries: BudgetSkippedLorebookEntry[] }) {
+  const { t: localizeUi } = useUiTranslation();
   const [expanded, setExpanded] = useState(false);
   if (entries.length === 0) return null;
 
@@ -323,12 +347,9 @@ function BudgetSkippedEntriesNotice({ entries }: { entries: BudgetSkippedLoreboo
         <AlertTriangle size="0.875rem" className="mt-0.5 shrink-0 text-amber-300" />
         <span className="min-w-0 flex-1">
           <span className="block font-medium text-amber-100">
-            {entries.length} matching lore {entries.length === 1 ? "entry was" : "entries were"} skipped by token budget
+            {localizeUi("chat.activeContext.skippedEntries", { count: entries.length })}
           </span>
-          <span className="mt-0.5 block text-[0.625rem] leading-relaxed text-amber-50/65">
-            Expand for budget details. Knowledge Retrieval or Knowledge Router may fit large lorebooks better than
-            simply raising caps.
-          </span>
+          <span className="mt-0.5 block text-[0.625rem] leading-relaxed text-amber-50/65">{localizeUi("ui.chat.budgetskippedentriesnotice.expandForBudgetDetailsKnowledgeRetrievalOrKnowledgeRouter")}</span>
         </span>
         {expanded ? <ChevronDown size="0.75rem" /> : <ChevronRight size="0.75rem" />}
       </button>
@@ -343,20 +364,14 @@ function BudgetSkippedEntriesNotice({ entries }: { entries: BudgetSkippedLoreboo
   );
 }
 
-export function ActiveLorebookEntriesPanel({
-  chatId,
-  onClose,
-}: {
-  chatId: string;
-  onClose: () => void;
-}) {
-  // Live scan: this panel offers pin/disable controls, so it has to show what
-  // the *next* generation will include, not a replay of the last one.
-  const { data, isLoading, refetch, isFetching } = useActiveLorebookEntries(chatId, true, true);
-  // Read metadata here rather than taking it as a prop: this panel is rendered
-  // via ActiveLorebookEntriesButton from ConversationView and GameSurface, none
-  // of which hold chatMeta, and threading it through would touch a lot of
-  // upstream call sites for no benefit.
+export function ActiveLorebookEntriesContent({ chatId }: { chatId: string }) {
+  const { t: localizeUi } = useUiTranslation();
+  // Live scan: this list offers pin/disable controls, so it has to show what the
+  // *next* generation will include, not a replay of the last one.
+  const { data, isLoading } = useActiveLorebookEntries(chatId, true, true);
+  // Read metadata here rather than taking it as a prop: this content renders from
+  // ConversationView, GameSurface and the roleplay surface, none of which hold
+  // chatMeta, and threading it through would touch a lot of call sites for no gain.
   const { data: chat } = useChat(chatId);
   const updateMeta = useUpdateChatMetadata();
   const [editingEntry, setEditingEntry] = useState<ActiveLorebookEntry | null>(null);
@@ -397,17 +412,82 @@ export function ActiveLorebookEntriesPanel({
     updateMeta.mutate({ id: chatId, entryStateOverrides: next });
   };
 
+  const renderRow = (entry: ActiveLorebookEntry) => (
+    <ActiveLorebookEntryRow
+      key={entry.id}
+      entry={entry}
+      onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
+      onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
+      onQuickEdit={() => setEditingEntry(entry)}
+    />
+  );
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted-foreground)]">
+        <Loader2 size="0.75rem" className="animate-spin" />{localizeUi("ui.chat.activelorebookentriescontent.scanningEntries")}</div>
+    );
+  }
+
+  if (entries.length === 0) {
+    return (
+      <>
+        <BudgetSkippedEntriesNotice entries={skippedEntries} />
+        <p className="py-3 text-center text-xs text-[var(--muted-foreground)]">{localizeUi("ui.chat.activelorebookentriescontent.noActiveEntriesForThisChat")}</p>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <p className="mb-2 text-[0.625rem] text-[var(--muted-foreground)]">
+        {localizeUi("chat.activeContext.activeEntries", {
+          count: entries.length,
+          tokens: (data?.totalTokens ?? 0).toLocaleString(),
+        })}
+      </p>
+      <BudgetSkippedEntriesNotice entries={skippedEntries} />
+      {currentLocationEntries.length > 0 && (
+        <section aria-label={localizeUi("ui.chat.activelorebookentriescontent.currentLocationLore")}>
+          <h4 className="mb-1.5 flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-wide text-sky-200">
+            <MapPin size="0.6875rem" /> {localizeUi("ui.chat.activelorebookentriescontent.currentLocation")}</h4>
+          <div className="space-y-1.5">{currentLocationEntries.map(renderRow)}</div>
+        </section>
+      )}
+      {otherEntries.length > 0 && (
+        <section className={cn(currentLocationEntries.length > 0 && "mt-3")} aria-label={localizeUi("ui.chat.activelorebookentriescontent.otherActiveLore")}>
+          {currentLocationEntries.length > 0 && (
+            <h4 className="mb-1.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.chat.activelorebookentriescontent.otherActiveLore")}</h4>
+          )}
+          <div className="space-y-1.5">{otherEntries.map(renderRow)}</div>
+        </section>
+      )}
+      {editingEntry && <QuickEditEntryModal entry={editingEntry} onClose={() => setEditingEntry(null)} />}
+    </>
+  );
+}
+
+export function ActiveLorebookEntriesPanel({
+  chatId,
+  onClose,
+}: {
+  chatId: string;
+  onClose: () => void;
+}) {
+  const { t: localizeUi } = useUiTranslation();
+  // Same query key as ActiveLorebookEntriesContent, so this shares its cache
+  // entry — the panel only needs the refetch handle for the rescan button.
+  const { refetch, isFetching } = useActiveLorebookEntries(chatId, true, true);
+
   return (
     <>
       <h3 className={cn(ROLEPLAY_POPOVER_TITLE, "mb-2")}>
-        <BookOpen size="0.75rem" />
-        Active Context
-        <button
+        <BookOpen size="0.75rem" />{localizeUi("ui.chat.activelorebookentriespanel.activeContext")}<button
           type="button"
           onClick={() => void refetch()}
           disabled={isFetching}
-          aria-label="Rescan active context"
-          title="Re-run the lorebook scan"
+          aria-label={localizeUi("ui.chat.activelorebookentriespanel.rescanActiveContext")}
+          title={localizeUi("ui.chat.activelorebookentriespanel.reRunTheLorebookScan")}
           className="ml-auto -my-1 rounded p-1 text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)] disabled:opacity-50"
         >
           <RefreshCw size={ROLEPLAY_POPOVER_CLOSE_ICON_SIZE} className={cn(isFetching && "animate-spin")} />
@@ -415,69 +495,13 @@ export function ActiveLorebookEntriesPanel({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close active context"
+          aria-label={localizeUi("ui.chat.activelorebookentriespanel.closeActiveContext")}
           className={cn(ROLEPLAY_POPOVER_CLOSE_BUTTON, "-my-1")}
         >
           <X size={ROLEPLAY_POPOVER_CLOSE_ICON_SIZE} />
         </button>
       </h3>
-      {isLoading ? (
-        <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted-foreground)]">
-          <Loader2 size="0.75rem" className="animate-spin" />
-          Scanning entries...
-        </div>
-      ) : entries.length === 0 ? (
-        <>
-          <BudgetSkippedEntriesNotice entries={skippedEntries} />
-          <p className="py-3 text-center text-xs text-[var(--muted-foreground)]">No active entries for this chat</p>
-        </>
-      ) : (
-        <>
-          <p className="mb-2 text-[0.625rem] text-[var(--muted-foreground)]">
-            {entries.length} active • ~{(data?.totalTokens ?? 0).toLocaleString()} tokens
-          </p>
-          <BudgetSkippedEntriesNotice entries={skippedEntries} />
-          {currentLocationEntries.length > 0 && (
-            <section aria-label="Current location lore">
-              <h4 className="mb-1.5 flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-wide text-sky-200">
-                <MapPin size="0.6875rem" /> Current location
-              </h4>
-              <div className="space-y-1.5">
-                {currentLocationEntries.map((entry) => (
-                  <ActiveLorebookEntryRow
-                    key={entry.id}
-                    entry={entry}
-                    onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
-                    onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
-                    onQuickEdit={() => setEditingEntry(entry)}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
-          {otherEntries.length > 0 && (
-            <section className={cn(currentLocationEntries.length > 0 && "mt-3")} aria-label="Other active lore">
-              {currentLocationEntries.length > 0 && (
-                <h4 className="mb-1.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
-                  Other active lore
-                </h4>
-              )}
-              <div className="space-y-1.5">
-                {otherEntries.map((entry) => (
-                  <ActiveLorebookEntryRow
-                    key={entry.id}
-                    entry={entry}
-                    onTogglePin={() => setOverride(entry.id, { pinned: !entry.pinned })}
-                    onToggleDisable={() => setOverride(entry.id, { enabled: entry.disabled === true })}
-                    onQuickEdit={() => setEditingEntry(entry)}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
-      {editingEntry && <QuickEditEntryModal entry={editingEntry} onClose={() => setEditingEntry(null)} />}
+      <ActiveLorebookEntriesContent chatId={chatId} />
     </>
   );
 }
@@ -499,6 +523,7 @@ function authorNoteEntriesEqual(a: AuthorNoteEntry[], b: AuthorNoteEntry[]): boo
 }
 
 export function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookEntry; onClose: () => void }) {
+  const { t: localizeUi } = useUiTranslation();
   const [content, setContent] = useState(entry.content);
   const [keysStr, setKeysStr] = useState(entry.keys.join(", "));
   const updateEntry = useUpdateLorebookEntry();
@@ -524,15 +549,15 @@ export function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookE
     "rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1.5 text-xs text-[var(--foreground)] outline-none transition-colors focus:ring-2 focus:ring-[var(--ring)]";
 
   return (
-    <Modal open onClose={onClose} title={`Edit: ${entry.name}`}>
+    <Modal open onClose={onClose} title={localizeUi("ui.presets.sectioncontenttextarea.editValue1", { value1: entry.name })}>
       <div className="flex flex-col gap-3">
-        <p className="text-[0.625rem] text-[var(--muted-foreground)]">In {entry.lorebookName}</p>
+        <p className="text-[0.625rem] text-[var(--muted-foreground)]">{localizeUi("ui.chat.quickeditentrymodal.in")} {entry.lorebookName}</p>
         <label className="flex flex-col gap-1 text-xs">
-          <span className="text-[var(--muted-foreground)]">Keys (comma-separated)</span>
+          <span className="text-[var(--muted-foreground)]">{localizeUi("ui.chat.quickeditentrymodal.keysCommaSeparated")}</span>
           <input value={keysStr} onChange={(event) => setKeysStr(event.target.value)} className={inputClass} />
         </label>
         <label className="flex flex-col gap-1 text-xs">
-          <span className="text-[var(--muted-foreground)]">Content</span>
+          <span className="text-[var(--muted-foreground)]">{localizeUi("ui.lorebooks.expandeddrawer.content")}</span>
           <textarea
             value={content}
             onChange={(event) => setContent(event.target.value)}
@@ -545,16 +570,14 @@ export function QuickEditEntryModal({ entry, onClose }: { entry: ActiveLorebookE
             type="button"
             onClick={onClose}
             className="rounded-md px-3 py-1.5 text-xs text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
-          >
-            Cancel
-          </button>
+          >{localizeUi("chat.delete.dialog.cancel")}</button>
           <button
             type="button"
             onClick={save}
             disabled={updateEntry.isPending}
             className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {updateEntry.isPending ? "Saving..." : "Save"}
+            {updateEntry.isPending ?localizeUi("ui.noodle.stageprofileform.saving") :localizeUi("ui.noodle.noodlehome.save")}
           </button>
         </div>
       </div>
@@ -571,6 +594,7 @@ export function AuthorNotesPanel({
   chatMeta: Record<string, any>;
   onClose: () => void;
 }) {
+  const { t: localizeUi } = useUiTranslation();
   const [entries, setEntries] = useState<AuthorNoteEntry[]>(() => initialAuthorNoteEntries(chatMeta));
   const [depthStr, setDepthStr] = useState(String((chatMeta.authorNotesDepth as number) ?? AUTHOR_NOTES_DEFAULT_DEPTH));
   const updateMeta = useUpdateChatMetadata();
@@ -653,12 +677,11 @@ export function AuthorNotesPanel({
   return (
     <>
       <h3 className={cn(ROLEPLAY_POPOVER_TITLE, "mb-2")}>
-        <PenLine size="0.75rem" />
-        Author's Notes
+        <PenLine size="0.75rem" />{localizeUi("ui.chat.authornotespanel.authorSNotes")}
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close author's notes"
+          aria-label={localizeUi("ui.chat.authornotespanel.closeAuthorSNotes")}
           className={cn(ROLEPLAY_POPOVER_CLOSE_BUTTON, "ml-auto -my-1")}
         >
           <X size={ROLEPLAY_POPOVER_CLOSE_ICON_SIZE} />
@@ -666,8 +689,8 @@ export function AuthorNotesPanel({
       </h3>
       <p className={cn(ROLEPLAY_POPOVER_SUBTITLE, "mb-2")}>
         {entries.length === 0
-          ? "Add notes to inject into the prompt at the chosen depth every generation."
-          : `${enabledCount} of ${entries.length} ${entries.length === 1 ? "note" : "notes"} injected at the chosen depth every generation.`}
+          ?localizeUi("ui.chat.authornotespanel.addNotesToInjectIntoThePromptAtThe")
+          :localizeUi("ui.chat.authornotespanel.value1OfValue2Value3InjectedAtTheChosenDepth", { value1: enabledCount, value2: entries.length, value3: entries.length === 1 ?localizeUi("ui.chat.conversationnotessection.note") :localizeUi("ui.chat.conversationnotessection.notes") })}
       </p>
 
       <div className="flex flex-col gap-1.5">
@@ -684,7 +707,7 @@ export function AuthorNotesPanel({
                 type="button"
                 role="switch"
                 aria-checked={entry.enabled}
-                aria-label={entry.enabled ? "Disable this note" : "Enable this note"}
+                aria-label={entry.enabled ?localizeUi("ui.chat.authornotespanel.disableThisNote") :localizeUi("ui.chat.authornotespanel.enableThisNote")}
                 onClick={() => commitEntries(updateEntry(entry.id, { enabled: !entry.enabled }))}
                 className={cn(
                   "relative h-3.5 w-6 shrink-0 rounded-full transition-colors",
@@ -704,7 +727,7 @@ export function AuthorNotesPanel({
                   type="button"
                   onClick={() => moveEntry(index, -1)}
                   disabled={index === 0}
-                  aria-label="Move note up"
+                  aria-label={localizeUi("ui.chat.authornotespanel.moveNoteUp")}
                   className="rounded p-0.5 text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)] disabled:pointer-events-none disabled:opacity-30"
                 >
                   <ChevronUp size="0.75rem" />
@@ -713,7 +736,7 @@ export function AuthorNotesPanel({
                   type="button"
                   onClick={() => moveEntry(index, 1)}
                   disabled={index === entries.length - 1}
-                  aria-label="Move note down"
+                  aria-label={localizeUi("ui.chat.authornotespanel.moveNoteDown")}
                   className="rounded p-0.5 text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)] disabled:pointer-events-none disabled:opacity-30"
                 >
                   <ChevronDown size="0.75rem" />
@@ -721,7 +744,7 @@ export function AuthorNotesPanel({
                 <button
                   type="button"
                   onClick={() => commitEntries(entries.filter((candidate) => candidate.id !== entry.id))}
-                  aria-label="Delete this note"
+                  aria-label={localizeUi("ui.chat.conversationnotessection.deleteThisNote")}
                   className="rounded p-0.5 text-[var(--muted-foreground)] transition-colors hover:text-red-400"
                 >
                   <Trash2 size="0.75rem" />
@@ -732,7 +755,7 @@ export function AuthorNotesPanel({
               value={entry.content}
               onChange={(e) => setEntries(updateEntry(entry.id, { content: e.target.value }))}
               onBlur={() => persist(entries)}
-              placeholder="e.g. Keep the tone dark and suspenseful."
+              placeholder={localizeUi("ui.chat.authornotespanel.eGKeepTheToneDarkAndSuspenseful")}
               className="w-full resize-none rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)] outline-none transition-colors placeholder:text-[var(--muted-foreground)] focus:ring-2 focus:ring-[var(--ring)]"
               rows={2}
             />
@@ -745,12 +768,10 @@ export function AuthorNotesPanel({
         onClick={() => commitEntries([...entries, { id: crypto.randomUUID(), content: "", enabled: true }])}
         className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--border)] px-2 py-1.5 text-[0.625rem] text-[var(--muted-foreground)] transition-colors hover:border-[var(--ring)] hover:text-[var(--foreground)]"
       >
-        <Plus size="0.75rem" />
-        Add note
-      </button>
+        <Plus size="0.75rem" />{localizeUi("ui.chat.authornotespanel.addNote")}</button>
 
       <div className="mt-2 flex items-center gap-2">
-        <span className="shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">Injection Depth</span>
+        <span className="shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">{localizeUi("ui.chat.authornotespanel.injectionDepth")}</span>
         <input
           type="text"
           inputMode="numeric"
@@ -764,9 +785,7 @@ export function AuthorNotesPanel({
           className="w-14 rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-center text-[0.625rem] text-[var(--foreground)] outline-none transition-colors [appearance:textfield] focus:ring-2 focus:ring-[var(--ring)] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />
       </div>
-      <p className="mt-1 text-[0.5625rem] text-[var(--muted-foreground)]/60">
-        Depth 0 = after the latest message, 4 = four messages from the end.
-      </p>
+      <p className="mt-1 text-[0.5625rem] text-[var(--muted-foreground)]/60">{localizeUi("ui.chat.authornotespanel.depth0AfterTheLatestMessage4FourMessages")}</p>
     </>
   );
 }

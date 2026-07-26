@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 
 const TRANSPARENT_GIF_BASE64 = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 const WHATS_NEW_SEEN_VERSION_KEY = "marinara:whats-new:seen-version";
@@ -63,6 +64,45 @@ async function expectHomeContentFits(page: Page) {
     .toBe(true);
 }
 
+async function updateLiveReasoningState(
+  page: Page,
+  chatId: string,
+  action: "start" | "append-thinking" | "append-content" | "stop",
+  value = "",
+) {
+  await page.evaluate(
+    async ({ activeChatId, nextAction, nextValue }) => {
+      const storePath = "/src/stores/chat.store.ts";
+      const { useChatStore } = (await import(/* @vite-ignore */ storePath)) as {
+        useChatStore: {
+          getState: () => {
+            appendStreamBuffer: (text: string, chatId?: string) => void;
+            appendThinkingBuffer: (text: string, chatId?: string) => void;
+            clearStreamBuffer: (chatId?: string) => void;
+            clearThinkingBuffer: (chatId?: string) => void;
+            setStreaming: (streaming: boolean, chatId?: string) => void;
+          };
+        };
+      };
+      const chat = useChatStore.getState();
+      if (nextAction === "start") {
+        chat.clearStreamBuffer(activeChatId);
+        chat.clearThinkingBuffer(activeChatId);
+        chat.setStreaming(true, activeChatId);
+      } else if (nextAction === "append-thinking") {
+        chat.appendThinkingBuffer(nextValue, activeChatId);
+      } else if (nextAction === "append-content") {
+        chat.appendStreamBuffer(nextValue, activeChatId);
+      } else {
+        chat.setStreaming(false, activeChatId);
+        chat.clearStreamBuffer(activeChatId);
+        chat.clearThinkingBuffer(activeChatId);
+      }
+    },
+    { activeChatId: chatId, nextAction: action, nextValue: value },
+  );
+}
+
 test.beforeEach(async ({ page }) => {
   await prepareFreshClient(page);
 });
@@ -81,10 +121,13 @@ test("What's New opens once for each Marinara Engine version", async ({ page }) 
   const announcement = page.getByRole("dialog", { name: "What's New?" });
   await expect(announcement).toBeVisible();
   await expect(announcement.getByText(`Version ${APP_VERSION}`, { exact: true })).toBeVisible();
-  await expect(announcement.getByRole("heading", { name: "We fixed the most glaring issues." })).toBeVisible();
-  await expect(announcement.getByText(/We’re sorry for the inconvenience/)).toBeVisible();
+  await expect(announcement.getByRole("heading", { name: "More control, polished down to the card." })).toBeVisible();
+  await expect(announcement.getByText(/custom quick replies/)).toBeVisible();
+  await expect(announcement.getByText(/richer translation controls/)).toBeVisible();
+  await expect(announcement.getByText(/Atlas image and video generation/)).toBeVisible();
+  await expect(announcement.getByText(/interface localization/)).toBeVisible();
+  await expect(announcement.getByText(/Character and Persona cards/)).toBeVisible();
   await expect(announcement.getByText("Marinara Engine has been updated.", { exact: true })).toHaveCount(0);
-  await expect(announcement.getByText(/Hierarchical Maps/)).toBeVisible();
   await expect(announcement.getByText("Tactical Combat Mode in Games")).toHaveCount(0);
   await expect(announcement.getByRole("link", { name: "View release" })).toHaveAttribute(
     "href",
@@ -134,6 +177,1432 @@ test("turning off the custom mouse pointer persists immediately and after reload
   await expect
     .poll(() => page.evaluate(() => document.documentElement.dataset.marinaraCustomCursor ?? null))
     .toBeNull();
+});
+
+test("gradient Accent Pulse keeps animating while Appearance settings are open", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Accent Pulse preview is covered on desktop.");
+
+  await page.goto("/");
+  await page.locator('[data-tour="panel-settings"]').click();
+  await page.getByRole("tab", { name: "Appearance" }).click();
+  const accentColorControl = page.locator("#settings-control-app-accent-color");
+  await accentColorControl.getByRole("button", { name: /Default/ }).click();
+  await accentColorControl.getByRole("button", { name: "Gradient", exact: true }).click();
+  await page.getByText("Accent Pulse", { exact: true }).click();
+  await expect(page.getByLabel("Accent Pulse")).toBeChecked();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.marinaraAccentAnimation ?? null))
+    .toBe("gradient");
+
+  const firstAccent = await page.evaluate(() => document.documentElement.style.getPropertyValue("--primary"));
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--primary")))
+    .not.toBe(firstAccent);
+});
+
+test("Android status bar setting reads and updates the native bridge", async ({ page }) => {
+  await page.addInitScript(() => {
+    const nativeWindow = window as Window & {
+      MarinaraAndroid?: {
+        isStatusBarVisible: () => boolean;
+        setStatusBarVisible: (visible: boolean) => void;
+      };
+      __androidStatusBarChanges?: boolean[];
+    };
+    let visible = true;
+    nativeWindow.__androidStatusBarChanges = [];
+    nativeWindow.MarinaraAndroid = {
+      isStatusBarVisible: () => visible,
+      setStatusBarVisible: (nextVisible) => {
+        visible = nextVisible;
+        nativeWindow.__androidStatusBarChanges?.push(nextVisible);
+      },
+    };
+  });
+
+  await page.goto("/");
+  await page.locator('[data-tour="panel-settings"]').click();
+
+  const statusBarToggle = page.getByLabel("Show Android status bar");
+  await expect(statusBarToggle).toBeChecked();
+
+  await page.getByText("Show Android status bar", { exact: true }).click();
+  await expect(statusBarToggle).not.toBeChecked();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as Window & { __androidStatusBarChanges?: boolean[] }).__androidStatusBarChanges),
+    )
+    .toEqual([false]);
+
+  await page.getByText("Show Android status bar", { exact: true }).click();
+  await expect(statusBarToggle).toBeChecked();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as Window & { __androidStatusBarChanges?: boolean[] }).__androidStatusBarChanges),
+    )
+    .toEqual([false, true]);
+
+  await page.locator("#settings-control-language select").selectOption("pl");
+  await expect(page.getByLabel("Pokaż pasek stanu Androida")).toBeChecked();
+});
+
+test("default dialogue color fills only cards without their own dialogue color", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Dialogue color precedence is covered on desktop.");
+
+  const uncoloredCharacterResponse = await page.request.post("/api/characters", {
+    data: { data: { name: "Global Dialogue Color" } },
+  });
+  expect(uncoloredCharacterResponse.ok()).toBeTruthy();
+  const uncoloredCharacter = (await uncoloredCharacterResponse.json()) as { id: string };
+
+  const coloredCharacterResponse = await page.request.post("/api/characters", {
+    data: {
+      data: {
+        name: "Card Dialogue Color",
+        extensions: { dialogueColor: "#22c55e" },
+      },
+    },
+  });
+  expect(coloredCharacterResponse.ok()).toBeTruthy();
+  const coloredCharacter = (await coloredCharacterResponse.json()) as { id: string };
+
+  const chatResponse = await page.request.post("/api/chats", {
+    data: {
+      name: "Default Dialogue Color Smoke",
+      mode: "roleplay",
+      characterIds: [uncoloredCharacter.id, coloredCharacter.id],
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    const uncoloredMessageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+      data: {
+        role: "assistant",
+        characterId: uncoloredCharacter.id,
+        content: '"Use the global fallback."',
+      },
+    });
+    expect(uncoloredMessageResponse.ok()).toBeTruthy();
+    const uncoloredMessage = (await uncoloredMessageResponse.json()) as { id: string };
+
+    const coloredMessageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+      data: {
+        role: "assistant",
+        characterId: coloredCharacter.id,
+        content: '"Keep the card override."',
+      },
+    });
+    expect(coloredMessageResponse.ok()).toBeTruthy();
+    const coloredMessage = (await coloredMessageResponse.json()) as { id: string };
+
+    await page.addInitScript((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+    await page.goto("/");
+
+    const uncoloredDialogue = page
+      .locator(`[data-message-id="${uncoloredMessage.id}"] .mari-message-content strong`)
+      .first();
+    const coloredDialogue = page
+      .locator(`[data-message-id="${coloredMessage.id}"] .mari-message-content strong`)
+      .first();
+    await expect(uncoloredDialogue).toBeVisible();
+    await expect(coloredDialogue).toHaveCSS("color", "rgb(34, 197, 94)");
+
+    await page.locator('[data-tour="panel-settings"]').click();
+    await page.getByRole("tab", { name: "Appearance" }).click();
+    const dialogueColorControl = page.locator("#settings-control-default-dialogue-color");
+    await dialogueColorControl.scrollIntoViewIfNeeded();
+    await expect(dialogueColorControl.locator('input[type="checkbox"]')).toHaveCount(0);
+    await dialogueColorControl.getByRole("button", { name: /Scheme default/ }).click();
+    await dialogueColorControl.getByLabel("Default Dialogue Color hex or CSS color").fill("#d946ef");
+
+    await expect(uncoloredDialogue).toHaveCSS("color", "rgb(217, 70, 239)");
+    await expect(coloredDialogue).toHaveCSS("color", "rgb(34, 197, 94)");
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+            state?: { defaultDialogueColorEnabled?: unknown; defaultDialogueColor?: unknown };
+          };
+          return [persisted.state?.defaultDialogueColorEnabled ?? null, persisted.state?.defaultDialogueColor];
+        }),
+      )
+      .toEqual([null, "#d946ef"]);
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+    await Promise.all([
+      page.request.delete(`/api/characters/${uncoloredCharacter.id}`).catch(() => undefined),
+      page.request.delete(`/api/characters/${coloredCharacter.id}`).catch(() => undefined),
+    ]);
+  }
+});
+
+test("Chat Settings adds a formatted greeting after the setup wizard is skipped", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Greeting chooser behavior is covered on desktop.");
+
+  const suffix = Date.now().toString(36);
+  const characterName = `Greeting Choice ${suffix}`;
+  const firstGreeting = '*The chalk pauses over the diagram.* "Observe."';
+  const alternateGreeting = '*The page turns to a fresh proof.* "Begin here."';
+  const characterResponse = await request.post("/api/characters", {
+    data: {
+      data: {
+        name: characterName,
+        first_mes: firstGreeting,
+        alternate_greetings: [alternateGreeting],
+        extensions: { dialogueColor: "#22c55e" },
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+
+  const chatResponse = await request.post("/api/chats", {
+    data: {
+      name: "Skipped Setup Greeting Smoke",
+      mode: "roleplay",
+      characterIds: [],
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+    const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+      state?: Record<string, unknown>;
+    };
+    persisted.state = { ...(persisted.state ?? {}), chatFontColor: "#345678" };
+    localStorage.setItem("marinara-engine-ui", JSON.stringify(persisted));
+  }, chat.id);
+
+  try {
+    await page.goto("/");
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--marinara-chat-chrome-panel-text", "rgb(12, 34, 56)");
+    });
+    await page.evaluate(async () => {
+      const { useChatStore } = (await import("/src/stores/chat.store.ts")) as {
+        useChatStore: {
+          getState: () => {
+            setShouldOpenSettings: (open: boolean) => void;
+            setShouldOpenWizard: (open: boolean) => void;
+          };
+        };
+      };
+      useChatStore.getState().setShouldOpenWizard(true);
+      useChatStore.getState().setShouldOpenSettings(true);
+    });
+    await expect(page.getByRole("heading", { name: "New Roleplay", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Skip", exact: true }).click();
+
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(
+      drawer.locator('[data-chat-settings-section="roleplay-persona"] [role="button"]').first().locator("svg").first(),
+    ).toHaveClass(/lucide-venetian-mask/u);
+    await drawer.getByText("Characters", { exact: true }).first().click();
+    await drawer.getByRole("button", { name: "Add Character", exact: true }).click();
+    await drawer.getByPlaceholder("Search characters").fill(characterName);
+    const characterOption = drawer.locator("button", { hasText: characterName }).last();
+    const characterOptionContainer = characterOption.locator("..");
+    await characterOption.hover();
+    const [characterOptionBox, characterOptionContainerBox] = await Promise.all([
+      characterOption.boundingBox(),
+      characterOptionContainer.boundingBox(),
+    ]);
+    expect(characterOptionBox).not.toBeNull();
+    expect(characterOptionContainerBox).not.toBeNull();
+    expect(Math.abs(characterOptionBox!.width - characterOptionContainerBox!.width)).toBeLessThan(0.1);
+    await expect(characterOption).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await characterOption.click();
+
+    const greetingDialog = page.getByRole("dialog", { name: "Choose a Greeting", exact: true });
+    await expect(greetingDialog).toBeVisible();
+    await expect(greetingDialog.locator('[data-component="ChatSettingsDrawer.GreetingDialogHeader"] svg')).toHaveCount(
+      0,
+    );
+    await expect(
+      greetingDialog.getByText(`Choose which greeting ${characterName} should use when joining this chat.`),
+    ).toHaveCSS("color", "rgb(12, 34, 56)");
+
+    const firstOption = greetingDialog.getByRole("button", { name: /First Message/ });
+    await expect(firstOption.locator(".mari-message-content").first()).toHaveCSS("color", "rgb(52, 86, 120)");
+    await expect(firstOption.locator(".mari-message-content strong").first()).toHaveCSS("color", "rgb(34, 197, 94)");
+
+    await greetingDialog.getByRole("button", { name: /Alternate Greeting #1/ }).click();
+    await expect(drawer).toBeVisible();
+    await greetingDialog.getByRole("button", { name: "Add Selected Greeting", exact: true }).click();
+    await expect(greetingDialog).toBeHidden();
+    await expect(drawer).toBeVisible();
+
+    let greetingMessageId = "";
+    await expect
+      .poll(async () => {
+        const messagesResponse = await request.get(`/api/chats/${chat.id}/messages`);
+        const messages = (await messagesResponse.json()) as Array<{
+          id: string;
+          role: string;
+          content: string;
+          characterId?: string | null;
+        }>;
+        const greeting = messages.find((message) => message.content === alternateGreeting);
+        greetingMessageId = greeting?.id ?? "";
+        return greeting ? { role: greeting.role, characterId: greeting.characterId, content: greeting.content } : null;
+      })
+      .toEqual({
+        role: "assistant",
+        characterId: character.id,
+        content: alternateGreeting,
+      });
+    await expect(page.locator(`[data-message-id="${greetingMessageId}"]`)).toBeVisible();
+  } finally {
+    await Promise.allSettled([
+      request.delete(`/api/chats/${chat.id}`),
+      request.delete(`/api/characters/${character.id}`),
+    ]);
+  }
+});
+
+test("Author's Notes keeps its expand and full macro guide inside the field", async ({ page, request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Author's Notes field chrome is covered on desktop.");
+
+  const chatResponse = await request.post("/api/chats", {
+    data: {
+      name: "Author Notes Macro Field Smoke",
+      mode: "roleplay",
+      characterIds: [],
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+  await page.addInitScript((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Author's Notes", exact: true }).filter({ visible: true }).click();
+
+    const heading = page.locator("h3").filter({ hasText: "Author's Notes" });
+    await expect(heading).toBeVisible();
+    const panel = heading.locator("..");
+    const field = panel.locator(".mari-author-notes-field");
+    await expect(field.getByRole("textbox", { name: "Author's Notes", exact: true })).toBeVisible();
+    await expect(heading.getByRole("button", { name: "Expand editor", exact: true })).toHaveCount(0);
+    await expect(field.getByRole("button", { name: "Expand editor", exact: true })).toBeVisible();
+    await expect(field.getByRole("button", { name: "Macro reference", exact: true })).toBeVisible();
+
+    await field.getByRole("button", { name: "Macro reference", exact: true }).click();
+    const macroReference = page.locator('[data-component="MacroReference"]');
+    await expect(macroReference).toBeVisible();
+    await expect(macroReference.getByText("{{charPostHistory}}", { exact: true })).toBeVisible();
+    await expect(macroReference.getByText("{{agent::TYPE}}", { exact: true })).toBeVisible();
+    await expect(macroReference.getByText(/Conditional block with/)).toBeVisible();
+    await macroReference.getByRole("button", { name: "Close macro reference", exact: true }).click();
+    await expect(panel).toBeVisible();
+
+    await field.getByRole("button", { name: "Expand editor", exact: true }).click();
+    const expandedEditor = page.locator('[data-component="ExpandedMacroEditor"]');
+    await expect(expandedEditor).toBeVisible();
+    const savedNotes = '{{#if char == "Albedo"}}Keep {{user}} curious.{{else}}Keep the scene curious.{{/if}}';
+    await expandedEditor.locator("textarea").fill(savedNotes);
+    await expandedEditor.getByRole("button", { name: "Close expanded editor", exact: true }).click();
+    await expect(panel).toBeVisible();
+    await expect
+      .poll(async () => {
+        const storedResponse = await request.get(`/api/chats/${chat.id}`);
+        const stored = (await storedResponse.json()) as { metadata: string | Record<string, unknown> };
+        const metadata =
+          typeof stored.metadata === "string"
+            ? (JSON.parse(stored.metadata) as Record<string, unknown>)
+            : stored.metadata;
+        return metadata.authorNotes;
+      })
+      .toBe(savedNotes);
+  } finally {
+    await request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
+});
+
+test("Author's Notes resolves the shared prompt macro engine and preset variables", async ({ request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Author's Notes prompt resolution is covered once.");
+
+  const suffix = Date.now().toString(36);
+  const characterName = `Author Notes Character ${suffix}`;
+  const personaName = `Author Notes Persona ${suffix}`;
+  const connectionResponse = await request.post("/api/connections", {
+    data: {
+      name: `Author Notes Dry Run ${suffix}`,
+      provider: "custom",
+      baseUrl: "http://127.0.0.1:1/v1",
+      apiKey: "author-notes-e2e",
+      model: "author-notes-model",
+      maxContext: 32768,
+    },
+  });
+  expect(connectionResponse.ok()).toBeTruthy();
+  const connection = (await connectionResponse.json()) as { id: string };
+
+  const characterResponse = await request.post("/api/characters", {
+    data: {
+      data: {
+        name: characterName,
+        description: "A meticulous alchemist.",
+        personality: "Patient and exacting.",
+        scenario: "Inside a mountain laboratory.",
+        mes_example: '"Record every result."',
+        post_history_instructions: "Never lose the thread.",
+        extensions: {
+          backstory: "He has studied this reaction for years.",
+          appearance: "A pale coat and blue gloves.",
+        },
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+
+  const personaResponse = await request.post("/api/characters/personas", {
+    data: {
+      name: personaName,
+      description: "A curious research partner.",
+      personality: "Inquisitive.",
+      backstory: "Trained in field observation.",
+      appearance: "A dark traveling coat.",
+      scenario: "Assisting with the experiment.",
+    },
+  });
+  expect(personaResponse.ok()).toBeTruthy();
+  const persona = (await personaResponse.json()) as { id: string };
+
+  const presetResponse = await request.post("/api/prompts", {
+    data: {
+      name: `Author Notes Macro Preset ${suffix}`,
+      description: "Author's Notes macro-resolution fixture.",
+      variableValues: { AUTHOR_TONE: "forensic" },
+    },
+  });
+  expect(presetResponse.ok()).toBeTruthy();
+  const preset = (await presetResponse.json()) as { id: string };
+  const sectionResponse = await request.post(`/api/prompts/${preset.id}/sections`, {
+    data: {
+      identifier: `author_notes_base_${suffix}`,
+      name: "Base Prompt",
+      content: "Continue the roleplay.",
+      role: "system",
+    },
+  });
+  expect(sectionResponse.ok()).toBeTruthy();
+
+  const chatResponse = await request.post("/api/chats", {
+    data: {
+      name: "Author Notes Macro Resolution Smoke",
+      mode: "roleplay",
+      characterIds: [character.id],
+      personaId: persona.id,
+      connectionId: connection.id,
+      promptPresetId: preset.id,
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+  const authorNotes = [
+    "AUTHOR_NOTES_MACRO_PROBE",
+    "identity={{user}}|{{char}}|{{characters}}|{{personaDescription}}",
+    "character={{description}}|{{personality}}|{{backstory}}|{{appearance}}|{{scenario}}|{{example}}|{{charPostHistory}}",
+    "context={{input}}|{{model}}|{{chatId}}|{{lastGenerationType}}",
+    "preset={{AUTHOR_TONE}}",
+    "random={{random:7:7}}|{{roll:1d1}}",
+    "variables={{setvar::count::1}}{{incvar::count}}{{getvar::count}}",
+    "format={{uppercase}}quiet{{/uppercase}}|{{lowercase}}LOUD{{/lowercase}}|A{{newline}}B",
+    `conditional={{#if char == "${characterName}"}}matched{{else}}missed{{/if}}`,
+    "comment={{// hidden}}visible|noop={{noop}}done|agent={{agent::missing-agent}}",
+  ].join("\n");
+  const metadataResponse = await request.patch(`/api/chats/${chat.id}/metadata`, {
+    data: { authorNotes, authorNotesDepth: 0 },
+  });
+  expect(metadataResponse.ok()).toBeTruthy();
+  const messageResponse = await request.post(`/api/chats/${chat.id}/messages`, {
+    data: { role: "user", content: "Measure the blue precipitate." },
+  });
+  expect(messageResponse.ok()).toBeTruthy();
+
+  try {
+    const dryRunResponse = await request.post("/api/generate/dryRun", {
+      data: {
+        chatId: chat.id,
+        returnPrompt: true,
+      },
+    });
+    expect(dryRunResponse.ok()).toBeTruthy();
+    const dryRun = (await dryRunResponse.json()) as {
+      prompt: { messages: Array<{ role: string; content: string }> };
+    };
+    const prompt = dryRun.prompt.messages.map((message) => message.content).join("\n\n");
+    const probe = prompt.slice(prompt.indexOf("AUTHOR_NOTES_MACRO_PROBE"));
+
+    expect(probe).toContain(`identity=${personaName}|${characterName}|${characterName}|A curious research partner.`);
+    expect(probe).toContain(
+      'character=A meticulous alchemist.|Patient and exacting.|He has studied this reaction for years.|A pale coat and blue gloves.|Inside a mountain laboratory.|"Record every result."|Never lose the thread.',
+    );
+    expect(probe).toContain(`context=Measure the blue precipitate.|author-notes-model|${chat.id}|continue`);
+    expect(probe).toContain("preset=forensic");
+    expect(probe).toContain("random=7|1");
+    expect(probe).toContain("variables=2");
+    expect(probe).toContain("format=QUIET|loud|A\nB");
+    expect(probe).toContain("conditional=matched");
+    expect(probe).toContain("comment=visible|noop=done|agent=");
+    expect(probe).not.toContain("{{");
+  } finally {
+    await Promise.allSettled([
+      request.delete(`/api/chats/${chat.id}`),
+      request.delete(`/api/prompts/${preset.id}`),
+      request.delete(`/api/characters/${character.id}`),
+      request.delete(`/api/characters/personas/${persona.id}`),
+      request.delete(`/api/connections/${connection.id}`),
+    ]);
+  }
+});
+
+test("message deletion uses unified chroma controls and selection states", async ({ page }, testInfo) => {
+  const chatResponse = await page.request.post("/api/chats", {
+    data: { name: "Message Delete Chroma Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    const messageResponses = await Promise.all(
+      ["Keep this turn.", "Start selecting here.", "Keep the final turn."].map((content) =>
+        page.request.post(`/api/chats/${chat.id}/messages`, {
+          data: { role: "user", content },
+        }),
+      ),
+    );
+    for (const response of messageResponses) expect(response.ok()).toBeTruthy();
+    const messages = (await Promise.all(messageResponses.map((response) => response.json()))) as Array<{
+      id: string;
+    }>;
+    const targetMessage = messages[1];
+    const assistantMessageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+      data: { role: "assistant", content: "First assistant swipe." },
+    });
+    expect(assistantMessageResponse.ok()).toBeTruthy();
+    const assistantMessage = (await assistantMessageResponse.json()) as { id: string };
+    const assistantSwipeResponse = await page.request.post(
+      `/api/chats/${chat.id}/messages/${assistantMessage.id}/swipes`,
+      { data: { content: "Alternate assistant swipe." } },
+    );
+    expect(assistantSwipeResponse.ok()).toBeTruthy();
+
+    await page.addInitScript((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+    await page.goto("/");
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--marinara-app-accent-solid", "rgb(20, 184, 166)");
+    });
+
+    const messageRow = page.locator(`[data-message-id="${targetMessage.id}"]`);
+    await expect(messageRow).toBeVisible();
+    if (testInfo.project.name.includes("mobile")) {
+      await messageRow.click({ position: { x: 80, y: 24 } });
+    } else {
+      await messageRow.hover();
+    }
+
+    const openDeleteButton = messageRow.getByRole("button", { name: "Delete" });
+    await expect(openDeleteButton).toBeVisible();
+    await openDeleteButton.click();
+
+    const dialog = page.getByRole("dialog", { name: "Delete message" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("Choose what you want to remove from this message.")).toBeVisible();
+
+    const dialogActions = dialog.locator('[data-component="MessageDeleteActions"] > button');
+    await expect(dialogActions).toHaveCount(3);
+    await expect(dialog.getByRole("button", { name: "Delete this message" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Delete more" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+    const readChromeStyles = (locator: typeof dialogActions) =>
+      locator.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const style = getComputedStyle(button);
+          return {
+            backgroundColor: style.backgroundColor,
+            borderColor: style.borderColor,
+            color: style.color,
+            className: button.className,
+          };
+        }),
+      );
+    const tealStyles = await readChromeStyles(dialogActions);
+    expect(new Set(tealStyles.map(({ backgroundColor }) => backgroundColor)).size).toBe(1);
+    expect(new Set(tealStyles.map(({ borderColor }) => borderColor)).size).toBe(1);
+    expect(new Set(tealStyles.map(({ color }) => color)).size).toBe(1);
+    for (const { className } of tealStyles) {
+      expect(className).not.toMatch(/destructive|pink|red|rose/iu);
+    }
+
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--marinara-app-accent-solid", "rgb(59, 130, 246)");
+    });
+    await expect.poll(async () => (await readChromeStyles(dialogActions))[0]?.color).not.toBe(tealStyles[0]?.color);
+    const blueStyles = await readChromeStyles(dialogActions);
+    expect(new Set(blueStyles.map(({ backgroundColor }) => backgroundColor)).size).toBe(1);
+    expect(new Set(blueStyles.map(({ borderColor }) => borderColor)).size).toBe(1);
+    expect(new Set(blueStyles.map(({ color }) => color)).size).toBe(1);
+
+    await testInfo.attach(`message-delete-dialog-${testInfo.project.name}.png`, {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+
+    await dialog.getByRole("button", { name: "Delete more" }).click();
+    const selectionBar = page.locator('[data-component="MessageMultiSelectBar"]');
+    await expect(selectionBar).toBeVisible();
+    await expect(selectionBar).toContainText(/\d+ selected/);
+
+    const deleteSelected = selectionBar.getByRole("button", { name: "Delete selected" });
+    const cancelSelection = selectionBar.getByRole("button", { name: "Cancel" });
+    const selectionActions = selectionBar.locator("button").filter({ hasText: /Delete selected|Cancel/ });
+    await expect(deleteSelected).toBeEnabled();
+    await expect(cancelSelection).toBeVisible();
+    const selectionActionStyles = await readChromeStyles(selectionActions);
+    expect(selectionActionStyles).toHaveLength(2);
+    expect(selectionActionStyles[0]).toEqual(selectionActionStyles[1]);
+
+    const selectedCheckbox = messageRow.getByRole("checkbox", { name: "Deselect message" });
+    await expect(selectedCheckbox).toBeVisible();
+    await expect(selectedCheckbox).toHaveCSS("background-color", "rgb(59, 130, 246)");
+    const selectionClassNames = await page
+      .locator('[aria-checked="true"], [data-component="MessageMultiSelectBar"]')
+      .evaluateAll((elements) => elements.map((element) => element.className));
+    for (const className of selectionClassNames) {
+      expect(className).not.toMatch(/destructive|pink|red|rose/iu);
+    }
+
+    await testInfo.attach(`message-delete-${testInfo.project.name}.png`, {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+
+    await cancelSelection.click();
+    await expect(selectionBar).toBeHidden();
+
+    const assistantRow = page.locator(`[data-message-id="${assistantMessage.id}"]`);
+    await expect(assistantRow).toContainText("Alternate assistant swipe.");
+    if (testInfo.project.name.includes("mobile")) {
+      await assistantRow.click({ position: { x: 80, y: 24 } });
+    } else {
+      await assistantRow.hover();
+    }
+    await assistantRow.getByRole("button", { name: "Delete" }).click();
+    await expect(dialog).toBeVisible();
+
+    const assistantDialogActions = dialog.locator('[data-component="MessageDeleteActions"] > button');
+    await expect(assistantDialogActions).toHaveCount(4);
+    const deleteSwipe = dialog.getByRole("button", { name: "Delete only this swipe (2/2)" });
+    await expect(deleteSwipe).toBeVisible();
+    const swipeStyles = await readChromeStyles(deleteSwipe);
+    const deleteMessageStyles = await readChromeStyles(dialog.getByRole("button", { name: "Delete this message" }));
+    expect(swipeStyles).toHaveLength(1);
+    expect(swipeStyles[0]).toEqual(deleteMessageStyles[0]);
+    expect(swipeStyles[0]?.color).not.toBe(tealStyles[0]?.color);
+    expect(swipeStyles[0]?.className).not.toMatch(/destructive|pink|red|rose/iu);
+
+    await deleteSwipe.click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => {
+        const response = await page.request.get(`/api/chats/${chat.id}/messages/${assistantMessage.id}/swipes`);
+        if (!response.ok()) return -1;
+        return ((await response.json()) as unknown[]).length;
+      })
+      .toBe(1);
+    await expect(assistantRow).toContainText("First assistant swipe.");
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
+});
+
+test("bulk chat deletion uses the shared primary accent control", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Desktop chat-sidebar selection chrome is covered here.");
+
+  const accentColor = "rgb(20, 184, 166)";
+  const chatResponses = await Promise.all(
+    ["Bulk Delete Chroma One", "Bulk Delete Chroma Two"].map((name) =>
+      page.request.post("/api/chats", {
+        data: { name, mode: "roleplay", characterIds: [] },
+      }),
+    ),
+  );
+  for (const response of chatResponses) expect(response.ok()).toBeTruthy();
+  const chats = (await Promise.all(chatResponses.map((response) => response.json()))) as Array<{ id: string }>;
+
+  try {
+    await page.addInitScript((activeChatId) => {
+      localStorage.setItem("marinara-active-chat-id", activeChatId);
+      localStorage.setItem(
+        "marinara-engine-ui",
+        JSON.stringify({
+          state: {
+            hasCompletedOnboarding: true,
+            sidebarOpen: true,
+          },
+          version: 75,
+        }),
+      );
+    }, chats[0]!.id);
+    await page.goto("/");
+    await page.evaluate((accent) => {
+      document.documentElement.style.setProperty("--marinara-app-accent-solid", accent);
+      document.documentElement.style.setProperty("--marinara-chat-chrome-button-text-active", accent);
+    }, accentColor);
+
+    const sidebar = page.locator('[data-component="ChatSidebar"]');
+    await expect(sidebar).toBeVisible();
+    await sidebar.getByRole("button", { name: "Select chats" }).click();
+    for (const chat of chats) {
+      await sidebar.locator(`[data-chat-id="${chat.id}"]`).click();
+    }
+
+    const actionBar = sidebar.locator(".mari-selection-action-bar");
+    await expect(actionBar).toContainText("2 selected");
+    const exportAction = actionBar.getByRole("button", { name: "Export" });
+    const deleteAction = actionBar.getByRole("button", { name: "Delete" });
+    await expect(exportAction).toBeEnabled();
+    await expect(deleteAction).toBeEnabled();
+
+    const styles = await actionBar.locator("button").evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const style = getComputedStyle(button);
+        return {
+          backgroundColor: style.backgroundColor,
+          borderColor: style.borderColor,
+          color: style.color,
+          className: button.className,
+        };
+      }),
+    );
+    expect(styles).toHaveLength(2);
+    await expect(deleteAction).toHaveClass(/mari-chrome-control--primary/u);
+    await expect(deleteAction).toHaveCSS("color", accentColor);
+    expect(styles[1]?.className).not.toMatch(/danger|destructive|pink|red|rose/iu);
+
+    await deleteAction.click();
+    const dialog = page.getByRole("dialog", { name: "Delete Chats" });
+    await expect(dialog).toBeVisible();
+    const confirmDelete = dialog.getByRole("button", { name: "Delete", exact: true });
+    await expect(confirmDelete).toHaveClass(/mari-chrome-control--primary/u);
+    expect(await confirmDelete.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+  } finally {
+    await Promise.all(chats.map((chat) => page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined)));
+  }
+});
+
+test("destructive confirmation actions use the shared accent button treatment", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Desktop confirmation-dialog chrome is covered here.");
+
+  const accentColor = "rgb(20, 184, 166)";
+  await page.goto("/");
+  await page.evaluate((accent) => {
+    document.documentElement.style.setProperty("--marinara-chat-chrome-button-text-active", accent);
+    document.documentElement.style.setProperty("--destructive", "rgb(255, 0, 0)");
+  }, accentColor);
+
+  await page.evaluate(async () => {
+    const { showConfirmDialog } = (await import("/src/lib/app-dialogs.ts")) as {
+      showConfirmDialog: (options: {
+        title: string;
+        message: string;
+        confirmLabel: string;
+        tone: "destructive";
+      }) => Promise<boolean>;
+    };
+    void showConfirmDialog({
+      title: "Delete Resource",
+      message: "This representative resource deletion uses the shared confirmation renderer.",
+      confirmLabel: "Delete",
+      tone: "destructive",
+    });
+  });
+
+  const confirmDialog = page.getByRole("dialog", { name: "Delete Resource" });
+  const confirmDelete = confirmDialog.getByRole("button", { name: "Delete", exact: true });
+  await expect(confirmDelete).toHaveClass(/mari-chrome-control--primary/u);
+  await expect(confirmDelete).toHaveCSS("color", accentColor);
+  expect(await confirmDelete.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+  await confirmDialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.evaluate(async () => {
+    const { showChoiceDialog } = (await import("/src/lib/app-dialogs.ts")) as {
+      showChoiceDialog: (options: {
+        title: string;
+        message: string;
+        choices: Array<{ key: string; label: string; tone: "destructive" }>;
+      }) => Promise<string | null>;
+    };
+    void showChoiceDialog({
+      title: "Delete Resources",
+      message: "Choose the deletion scope.",
+      choices: [{ key: "all", label: "Delete All", tone: "destructive" }],
+    });
+  });
+
+  const choiceDialog = page.getByRole("dialog", { name: "Delete Resources" });
+  const deleteAll = choiceDialog.getByRole("button", { name: "Delete All", exact: true });
+  await expect(deleteAll).toHaveClass(/mari-chrome-control--primary/u);
+  await expect(deleteAll).toHaveCSS("color", accentColor);
+  expect(await deleteAll.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+  await choiceDialog.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("modal backdrops ignore drag releases but still close on a fresh outside click", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { showConfirmDialog } = (await import("/src/lib/app-dialogs.ts")) as {
+      showConfirmDialog: (options: { title: string; message: string; confirmLabel: string }) => Promise<boolean>;
+    };
+    void showConfirmDialog({
+      title: "Resize Gesture Guard",
+      message: "A drag that ends outside must not dismiss this window.",
+      confirmLabel: "Keep",
+    });
+  });
+
+  const dialog = page.getByRole("dialog", { name: "Resize Gesture Guard" });
+  const panel = dialog.locator(".mari-modal-panel");
+  const backdrop = dialog.locator("[data-backdrop-dismiss-surface]");
+  await expect(dialog).toBeVisible();
+
+  await panel.dispatchEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "mouse" });
+  await backdrop.dispatchEvent("pointerup", { bubbles: true, pointerId: 1, pointerType: "mouse" });
+  await backdrop.dispatchEvent("click", { bubbles: true });
+  await expect(dialog).toBeVisible();
+
+  await backdrop.click({ position: { x: 4, y: 4 } });
+  await expect(dialog).toHaveCount(0);
+});
+
+test("connection model fetch errors inherit the configured chroma text color", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Desktop connection editor chrome is covered here.");
+
+  const connectionResponse = await page.request.post("/api/connections", {
+    data: {
+      name: "Connection Fetch Error Chroma",
+      provider: "custom",
+    },
+  });
+  expect(connectionResponse.ok()).toBeTruthy();
+  const connection = (await connectionResponse.json()) as { id: string };
+  const networkError = "NetworkError when attempting to fetch resource.";
+
+  try {
+    await page.route(`**/api/connections/${connection.id}/models`, async (route) => {
+      await route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { message: networkError } }),
+      });
+    });
+    await page.goto("/");
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--marinara-chat-chrome-panel-text", "rgb(12, 34, 56)");
+      document.documentElement.style.setProperty("--destructive", "rgb(255, 0, 0)");
+    });
+
+    await page.locator('[data-tour="panel-connections"]').click();
+    const rightPanel = page.locator('[data-component="RightPanelDesktop"]');
+    await rightPanel
+      .getByText("Connection Fetch Error Chroma", { exact: true })
+      .first()
+      .evaluate((element) => (element as HTMLElement).click());
+
+    const editor = page.locator(".mari-editor-shell");
+    await expect(editor).toBeVisible();
+    await editor.getByText("Select a model…", { exact: true }).click();
+    await editor.getByRole("button", { name: "Fetch Models from API" }).click();
+
+    const errorText = editor.getByText(networkError, { exact: true });
+    await expect(errorText).toBeVisible();
+    await expect(errorText).toHaveClass(/mari-chrome-text/u);
+    await expect(errorText).toHaveCSS("color", "rgb(12, 34, 56)");
+    expect(await errorText.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+  } finally {
+    await page.request.delete(`/api/connections/${connection.id}`).catch(() => undefined);
+  }
+});
+
+test("Connection Discard uses the configured editor accent", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Desktop connection editor guard chrome is covered here.");
+
+  const connectionResponse = await page.request.post("/api/connections", {
+    data: {
+      name: "Connection Discard Accent",
+      provider: "custom",
+    },
+  });
+  expect(connectionResponse.ok()).toBeTruthy();
+  const connection = (await connectionResponse.json()) as { id: string };
+  const accentColor = "rgb(20, 184, 166)";
+
+  try {
+    await page.goto("/");
+    await page.evaluate((accent) => {
+      document.documentElement.style.setProperty("--marinara-chat-chrome-accent", accent);
+      document.documentElement.style.setProperty("--destructive", "rgb(255, 0, 0)");
+    }, accentColor);
+
+    await page.locator('[data-tour="panel-connections"]').click();
+    const rightPanel = page.locator('[data-component="RightPanelDesktop"]');
+    await rightPanel
+      .getByText("Connection Discard Accent", { exact: true })
+      .first()
+      .evaluate((element) => (element as HTMLElement).click());
+
+    const editor = page.locator(".mari-editor-shell");
+    await expect(editor).toBeVisible();
+    await editor.locator(".mari-editor-title-input").fill("Connection Discard Accent Edited");
+    await editor.locator(".mari-editor-header .mari-editor-action").first().click();
+
+    const discardButton = editor.getByRole("button", { name: "Discard", exact: true });
+    await expect(discardButton).toBeVisible();
+    await expect(discardButton).toHaveClass(/mari-editor-action--accent/u);
+    await expect(discardButton).toHaveCSS("color", accentColor);
+    expect(await discardButton.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+    await discardButton.click();
+    await expect(editor).toHaveCount(0);
+  } finally {
+    await page.request.delete(`/api/connections/${connection.id}`).catch(() => undefined);
+  }
+});
+
+test("Character favorite tags and stars inherit the configured accent color", async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Desktop Character favorite chrome is covered here.");
+
+  const characterName = `Favorite Chroma ${Date.now().toString(36)}`;
+  const characterResponse = await request.post("/api/characters", {
+    data: {
+      data: {
+        name: characterName,
+        extensions: { fav: true },
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+  const accentColor = "rgb(18, 86, 170)";
+
+  try {
+    await page.goto("/");
+    await page.evaluate((accent) => {
+      document.documentElement.style.setProperty("--marinara-app-accent-solid", accent);
+      document.documentElement.style.setProperty("--marinara-app-accent-static", accent);
+      document.documentElement.style.setProperty("--marinara-chat-chrome-accent", accent);
+      document.documentElement.style.setProperty("--marinara-chat-chrome-button-text-active", accent);
+      document.documentElement.style.setProperty("--marinara-editor-accent", accent);
+    }, accentColor);
+
+    await page.locator('[data-tour="panel-characters"]').click();
+    const rightPanel = page.locator('[data-component="RightPanelDesktop"]');
+    const characterRow = rightPanel.locator('[data-touch-drag-card="character"]').filter({ hasText: characterName });
+    await expect(characterRow).toBeVisible();
+
+    const panelStar = characterRow.locator('[data-character-favorite-indicator="panel"]');
+    await expect(panelStar).toHaveCSS("color", accentColor);
+    expect(await panelStar.getAttribute("class")).not.toMatch(/amber|yellow/iu);
+
+    await characterRow.click();
+    const editor = page.locator(".mari-editor-shell");
+    const favoriteToggle = editor.locator("[data-character-favorite-toggle]");
+    await expect(favoriteToggle).toHaveAttribute("data-favorite", "true");
+    await expect(favoriteToggle).toHaveCSS("color", accentColor);
+    expect(await favoriteToggle.getAttribute("class")).not.toMatch(/amber|yellow/iu);
+    await editor.getByTitle("Back").click();
+
+    await rightPanel.getByRole("button", { name: "Open Full Library" }).click();
+    const library = page.locator('[data-component="CharacterLibraryView"]');
+    await library.getByPlaceholder('Search characters or -tag:"tag name"').fill(characterName);
+
+    const cardFavorite = library.locator('[data-character-favorite-indicator="card"]');
+    const detailFavorite = library.locator('[data-character-favorite-indicator="detail"]:visible');
+    for (const indicator of [cardFavorite, detailFavorite]) {
+      await expect(indicator).toBeVisible();
+      await expect(indicator).toHaveClass(/mari-chrome-accent-surface/u);
+      await expect(indicator).toHaveCSS("color", accentColor);
+      expect(await indicator.getAttribute("class")).not.toMatch(/amber|yellow/iu);
+    }
+  } finally {
+    await request.delete(`/api/characters/${character.id}`).catch(() => undefined);
+  }
+});
+
+test("Character Chat actions reuse mode selection and seed the chosen setup wizard", async ({
+  page,
+  request,
+}, testInfo) => {
+  const suffix = `${testInfo.project.name}-${Date.now().toString(36)}`;
+  const characterName = `Character Chat Launcher ${suffix}`;
+  const characterResponse = await request.post("/api/characters", {
+    data: {
+      data: {
+        name: characterName,
+        first_mes: `Hello from ${characterName}.`,
+        tags: [`Launcher ${suffix}`, "Responsive", "No overlap"],
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+  const createdChatIds = new Set<string>();
+  const createdCharacterIds = new Set([character.id]);
+  let createdGroupId: string | null = null;
+  const mobile = testInfo.project.name.includes("mobile");
+  const rightPanel = page.locator(`[data-component="${mobile ? "RightPanelMobile" : "RightPanelDesktop"}"]`);
+
+  const readActiveChatId = () =>
+    page.evaluate(async () => {
+      const module = await import("/src/stores/chat.store.ts");
+      return module.useChatStore.getState().activeChatId;
+    });
+  const readButtonTypography = (button: Locator) =>
+    button.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        fontFamily: style.fontFamily,
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+        letterSpacing: style.letterSpacing,
+        lineHeight: style.lineHeight,
+      };
+    });
+
+  const expectModeSelector = async () => {
+    const selector = page.locator('[data-component="ChatModeSelectorModal"]');
+    await expect(selector).toBeVisible();
+    await expect(selector.getByRole("button", { name: /^Conversation/u })).toBeVisible();
+    await expect(selector.getByRole("button", { name: /^Roleplay/u })).toBeVisible();
+    await expect(selector.getByRole("button", { name: /^Game/u })).toBeVisible();
+    return selector;
+  };
+
+  const ensureCharacterPanelOpen = async () => {
+    if (!(await rightPanel.isVisible())) {
+      await page.locator('[data-tour="panel-characters"]').click();
+    }
+    await expect(rightPanel).toBeVisible();
+  };
+
+  try {
+    await page.goto("/");
+    await ensureCharacterPanelOpen();
+
+    await rightPanel.getByRole("button", { name: "Open Full Library" }).click();
+    const library = page.locator('[data-component="CharacterLibraryView"]');
+    await library.getByPlaceholder('Search characters or -tag:"tag name"').fill(characterName);
+    const editCharacter = library.getByRole("button", { name: "Edit Character", exact: true });
+    const chatNow = library.getByRole("button", { name: "Chat Now", exact: true });
+    await expect(editCharacter).toBeVisible();
+    await expect(chatNow).toBeVisible();
+    await expect(editCharacter).toHaveCSS("font-weight", "400");
+    await expect(chatNow).toHaveCSS("font-weight", "400");
+    expect(await readButtonTypography(chatNow)).toEqual(await readButtonTypography(editCharacter));
+    await chatNow.click();
+
+    const libraryModeSelector = await expectModeSelector();
+    await libraryModeSelector.getByRole("button", { name: /^Game/u }).click();
+    await expect.poll(readActiveChatId).not.toBeNull();
+    const gameChatId = await readActiveChatId();
+    expect(gameChatId).not.toBeNull();
+    createdChatIds.add(gameChatId!);
+
+    const gameWizard = page.locator('[data-component="GameSetupWizard"]');
+    await expect(gameWizard).toBeVisible();
+    await gameWizard.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(gameWizard.getByRole("heading", { name: "World", exact: true })).toBeVisible();
+    await gameWizard.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(gameWizard.getByRole("heading", { name: "Party", exact: true })).toBeVisible();
+    await expect(gameWizard.getByText(characterName, { exact: true }).first()).toBeVisible();
+    await gameWizard.getByRole("button", { name: "Close setup", exact: true }).click();
+    await expect(gameWizard).toHaveCount(0);
+
+    await ensureCharacterPanelOpen();
+    const characterRow = rightPanel.locator(`[data-touch-drag-card="character"][data-character-id="${character.id}"]`);
+    await expect(characterRow).toBeVisible();
+    if (!mobile) await characterRow.hover();
+
+    const actions = characterRow.locator("[data-character-row-actions]");
+    await expect(actions).toBeVisible();
+    const duplicateButton = actions.getByRole("button", { name: "Duplicate", exact: true });
+    const deleteButton = actions.getByRole("button", { name: "Delete", exact: true });
+    const chatButton = actions.getByRole("button", {
+      name: `Start a new chat with ${characterName}`,
+      exact: true,
+    });
+    await duplicateButton.click();
+    const copiedCharacterRow = rightPanel
+      .locator('[data-touch-drag-card="character"]')
+      .filter({ hasText: `${characterName} (Copy)` });
+    await expect(copiedCharacterRow).toBeVisible();
+    await expect(copiedCharacterRow).toHaveCSS("animation-name", "none");
+    await expect(characterRow).toHaveCSS("flex-shrink", "0");
+    await expect(copiedCharacterRow).toHaveCSS("flex-shrink", "0");
+    const copiedCharacterId = await copiedCharacterRow.getAttribute("data-character-id");
+    expect(copiedCharacterId).toBeTruthy();
+    createdCharacterIds.add(copiedCharacterId!);
+    if (!mobile) await characterRow.hover();
+
+    const [originalRowBox, copiedRowBox, originalNameBox, originalTagsBox, copiedNameBox, copiedTagsBox] =
+      await Promise.all([
+        characterRow.boundingBox(),
+        copiedCharacterRow.boundingBox(),
+        characterRow.locator("[data-character-row-name]").boundingBox(),
+        characterRow.locator("[data-character-row-tags]").boundingBox(),
+        copiedCharacterRow.locator("[data-character-row-name]").boundingBox(),
+        copiedCharacterRow.locator("[data-character-row-tags]").boundingBox(),
+      ]);
+    expect(originalRowBox).not.toBeNull();
+    expect(copiedRowBox).not.toBeNull();
+    expect(originalNameBox).not.toBeNull();
+    expect(originalTagsBox).not.toBeNull();
+    expect(copiedNameBox).not.toBeNull();
+    expect(copiedTagsBox).not.toBeNull();
+    const orderedRowBoxes = [originalRowBox!, copiedRowBox!].sort((left, right) => left.y - right.y);
+    expect(orderedRowBoxes[0].y + orderedRowBoxes[0].height).toBeLessThanOrEqual(orderedRowBoxes[1].y);
+    expect(originalNameBox!.y + originalNameBox!.height).toBeLessThanOrEqual(originalTagsBox!.y);
+    expect(copiedNameBox!.y + copiedNameBox!.height).toBeLessThanOrEqual(copiedTagsBox!.y);
+    expect(originalTagsBox!.y + originalTagsBox!.height).toBeLessThanOrEqual(
+      originalRowBox!.y + originalRowBox!.height,
+    );
+    expect(copiedTagsBox!.y + copiedTagsBox!.height).toBeLessThanOrEqual(copiedRowBox!.y + copiedRowBox!.height);
+
+    const [duplicateBox, deleteBox, chatBox, duplicateIconBox, deleteIconBox, chatIconBox] = await Promise.all([
+      duplicateButton.boundingBox(),
+      deleteButton.boundingBox(),
+      chatButton.boundingBox(),
+      duplicateButton.locator("svg").boundingBox(),
+      deleteButton.locator("svg").boundingBox(),
+      chatButton.locator("svg").boundingBox(),
+    ]);
+    expect(duplicateBox).not.toBeNull();
+    expect(deleteBox).not.toBeNull();
+    expect(chatBox).not.toBeNull();
+    expect(duplicateIconBox).not.toBeNull();
+    expect(deleteIconBox).not.toBeNull();
+    expect(chatIconBox).not.toBeNull();
+    expect(Math.abs(duplicateBox!.height - deleteBox!.height)).toBeLessThan(0.1);
+    expect(Math.abs(duplicateBox!.height - chatBox!.height)).toBeLessThan(0.1);
+    expect(Math.abs(chatBox!.width - (duplicateBox!.width + deleteBox!.width + 2))).toBeLessThan(0.5);
+    expect(duplicateIconBox!.height / duplicateBox!.height).toBeGreaterThan(0.52);
+    expect(duplicateIconBox!.width / duplicateBox!.width).toBeGreaterThan(0.52);
+    expect(deleteIconBox!.height / deleteBox!.height).toBeGreaterThan(0.52);
+    expect(deleteIconBox!.width / deleteBox!.width).toBeGreaterThan(0.52);
+    expect(chatIconBox!.height / chatBox!.height).toBeGreaterThan(0.42);
+    expect(chatIconBox!.width / chatIconBox!.height).toBeGreaterThan(0.9);
+    expect(chatBox!.y).toBeGreaterThan(duplicateBox!.y);
+
+    const folderName = `Character Actions ${suffix}`;
+    const groupResponse = await request.post("/api/characters/groups", {
+      data: { name: folderName, characterIds: [character.id] },
+    });
+    expect(groupResponse.ok()).toBeTruthy();
+    const group = (await groupResponse.json()) as { id: string };
+    createdGroupId = group.id;
+
+    await page.reload();
+    await ensureCharacterPanelOpen();
+    const folderRow = rightPanel.locator(`[data-character-folder-id="${group.id}"]`);
+    await expect(folderRow).toBeVisible();
+    const folderHeader = folderRow.locator(':scope > [role="button"]');
+    await expect(folderHeader).toBeVisible();
+    await expect(folderHeader).toHaveAttribute("aria-expanded", "false");
+
+    await folderHeader.evaluate((element) => (element as HTMLElement).click());
+    await expect(folderHeader).toHaveAttribute("aria-expanded", "true", { timeout: 300 });
+
+    if (!mobile) {
+      await page.waitForTimeout(400);
+      await folderHeader.evaluate((element) => (element as HTMLElement).click());
+      await expect(folderHeader).toHaveAttribute("aria-expanded", "false", { timeout: 300 });
+
+      await page.waitForTimeout(400);
+      await folderHeader.evaluate((element) => (element as HTMLElement).click());
+      await expect(folderHeader).toHaveAttribute("aria-expanded", "true", { timeout: 300 });
+    }
+
+    const folderCharacterRow = folderRow.locator('[data-touch-drag-card="character"]').filter({
+      hasText: characterName,
+    });
+    await expect(folderCharacterRow).toBeVisible();
+
+    const folderActions = folderCharacterRow.locator("[data-character-row-actions]");
+    const folderActionButtons = folderActions.locator(":scope > button");
+    const folderDuplicateButton = folderActionButtons.nth(0);
+    const folderDeleteButton = folderActionButtons.nth(1);
+    const folderChatButton = folderActionButtons.nth(2);
+    const folderRemoveButton = folderActionButtons.nth(3);
+    await expect(folderActions).toBeAttached();
+    await expect(folderActionButtons).toHaveCount(4);
+    await expect(folderDuplicateButton).toHaveAttribute("aria-label", "Duplicate");
+    await expect(folderDeleteButton).toHaveAttribute("aria-label", "Delete");
+    await expect(folderChatButton).toHaveAttribute("aria-label", `Start a new chat with ${characterName}`);
+    await expect(folderRemoveButton).toHaveAttribute("aria-label", "Remove from folder");
+
+    const [folderRowBox, folderActionsBox, ...folderActionBoxes] = await Promise.all([
+      folderCharacterRow.boundingBox(),
+      folderActions.boundingBox(),
+      folderDuplicateButton.boundingBox(),
+      folderDeleteButton.boundingBox(),
+      folderChatButton.boundingBox(),
+      folderRemoveButton.boundingBox(),
+    ]);
+    expect(folderRowBox).not.toBeNull();
+    expect(folderActionsBox).not.toBeNull();
+    expect(folderActionBoxes.every((box) => box !== null)).toBeTruthy();
+    expect(folderActionsBox!.x + folderActionsBox!.width).toBeLessThanOrEqual(
+      folderRowBox!.x + folderRowBox!.width,
+    );
+    const folderActionYPositions = folderActionBoxes.map((box) => box!.y);
+    expect(Math.max(...folderActionYPositions) - Math.min(...folderActionYPositions)).toBeLessThan(0.1);
+    expect(folderActionBoxes.map((box) => box!.x)).toEqual(
+      [...folderActionBoxes].map((box) => box!.x).sort((left, right) => left - right),
+    );
+
+    await folderChatButton.evaluate((element) => (element as HTMLElement).click());
+    const panelModeSelector = await expectModeSelector();
+    await panelModeSelector.getByRole("button", { name: /^Roleplay/u }).click();
+    await expect.poll(readActiveChatId).not.toBeNull();
+    const roleplayChatId = await readActiveChatId();
+    expect(roleplayChatId).not.toBeNull();
+    createdChatIds.add(roleplayChatId!);
+
+    const roleplayWizard = page.locator('[data-component="ChatSetupWizard"]');
+    await expect(roleplayWizard).toBeVisible();
+    await roleplayWizard.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(roleplayWizard.getByRole("heading", { name: "Pick a Preset", exact: true })).toBeVisible();
+    await roleplayWizard.getByRole("button", { name: "Next", exact: true }).click();
+    const participantsHeading = roleplayWizard.getByRole("heading", {
+      name: "Persona & Characters",
+      exact: true,
+    });
+    const presetVariables = page.getByRole("dialog", { name: "Configure Preset Variables" });
+    await expect(presetVariables.or(participantsHeading).first()).toBeVisible();
+    if (await presetVariables.isVisible()) {
+      await presetVariables.getByRole("button", { name: "Skip", exact: true }).click();
+    }
+    await expect(participantsHeading).toBeVisible();
+    await expect(roleplayWizard.getByText(characterName, { exact: true }).first()).toBeVisible();
+    await roleplayWizard.getByRole("button", { name: "Close setup", exact: true }).click();
+    await expect(roleplayWizard).toHaveCount(0);
+  } finally {
+    await Promise.all(
+      [...createdChatIds].map((chatId) => request.delete(`/api/chats/${chatId}`).catch(() => undefined)),
+    );
+    if (createdGroupId) {
+      await request.delete(`/api/characters/groups/${createdGroupId}`).catch(() => undefined);
+    }
+    await Promise.all(
+      [...createdCharacterIds].map((characterId) =>
+        request.delete(`/api/characters/${characterId}`).catch(() => undefined),
+      ),
+    );
+  }
+});
+
+test("Character and Persona avatar actions stay separated and visually balanced", async ({ page }) => {
+  const suffix = Date.now().toString(36);
+  const connectionResponse = await page.request.post("/api/connections", {
+    data: {
+      name: `Avatar Actions ${suffix}`,
+      provider: "image_generation",
+      imageGenerationSource: "openai",
+    },
+  });
+  expect(connectionResponse.ok()).toBeTruthy();
+  const connection = (await connectionResponse.json()) as { id: string };
+
+  const characterName = `Avatar Character ${suffix}`;
+  const characterCreator = "Professor Mari and the Fatui Research Collective";
+  const characterVersion = "12.34";
+  const characterResponse = await page.request.post("/api/characters", {
+    data: {
+      data: {
+        name: characterName,
+        creator: characterCreator,
+        character_version: characterVersion,
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+  const characterAvatarResponse = await page.request.post(`/api/characters/${character.id}/avatar`, {
+    data: {
+      avatar: `data:image/gif;base64,${TRANSPARENT_GIF_BASE64}`,
+      filename: "character-avatar.gif",
+    },
+  });
+  expect(characterAvatarResponse.ok()).toBeTruthy();
+
+  const personaName = `Avatar Persona ${suffix}`;
+  const personaCreator = "Professor Mari and the Snezhnayan Institute";
+  const personaVersion = "56.78";
+  const personaResponse = await page.request.post("/api/characters/personas", {
+    data: {
+      name: personaName,
+      creator: personaCreator,
+      personaVersion,
+    },
+  });
+  expect(personaResponse.ok()).toBeTruthy();
+  const persona = (await personaResponse.json()) as { id: string };
+  const personaAvatarResponse = await page.request.post(`/api/characters/personas/${persona.id}/avatar`, {
+    data: {
+      avatar: `data:image/gif;base64,${TRANSPARENT_GIF_BASE64}`,
+      filename: "persona-avatar.gif",
+    },
+  });
+  expect(personaAvatarResponse.ok()).toBeTruthy();
+
+  const verifyEditor = async (
+    panel: "characters" | "personas",
+    resourceName: string,
+    creator: string,
+    version: string,
+  ) => {
+    await page.locator(`[data-tour="panel-${panel}"]`).click();
+    await page.getByText(resourceName, { exact: true }).first().click();
+
+    const editor = page.locator(".mari-editor-shell");
+    await expect(editor).toBeVisible();
+    const titleLine = editor.locator(".mari-editor-title-line");
+    const titleInput = titleLine.locator(".mari-editor-title-input");
+    const byline = titleLine.locator(".mari-editor-byline");
+    await expect(titleInput).toHaveValue(resourceName);
+    await expect(byline).toHaveText(`by ${creator}·v${version}`);
+    await expect(editor.locator(".mari-editor-secondary-line .mari-editor-meta")).toHaveCount(0);
+
+    const [titleLineBox, titleInputBox, bylineBox] = await Promise.all([
+      titleLine.boundingBox(),
+      titleInput.boundingBox(),
+      byline.boundingBox(),
+    ]);
+    expect(titleLineBox).not.toBeNull();
+    expect(titleInputBox).not.toBeNull();
+    expect(bylineBox).not.toBeNull();
+    if (titleLineBox && titleInputBox && bylineBox) {
+      expect(titleInputBox.x + titleInputBox.width).toBeLessThanOrEqual(bylineBox.x + 1);
+      expect(bylineBox.x + bylineBox.width).toBeLessThanOrEqual(titleLineBox.x + titleLineBox.width + 1);
+      expect(Math.abs(titleInputBox.y + titleInputBox.height - (bylineBox.y + bylineBox.height))).toBeLessThanOrEqual(
+        2,
+      );
+    }
+
+    const tile = editor.locator(".mari-editor-avatar-tile");
+    const generateButton = tile.getByRole("button", { name: "Generate avatar with AI" });
+    const cameraIcon = tile.locator("div.absolute.inset-0 svg");
+    await expect(generateButton).toBeVisible();
+    await expect(cameraIcon).toHaveCount(1);
+
+    const [tileBox, generateBox, cameraBox] = await Promise.all([
+      tile.boundingBox(),
+      generateButton.boundingBox(),
+      cameraIcon.boundingBox(),
+    ]);
+    expect(tileBox).not.toBeNull();
+    expect(generateBox).not.toBeNull();
+    expect(cameraBox).not.toBeNull();
+    if (!tileBox || !generateBox || !cameraBox) return;
+
+    expect(generateBox.width).toBeGreaterThanOrEqual(11.5);
+    expect(generateBox.width).toBeLessThanOrEqual(14);
+    expect(generateBox.x + generateBox.width).toBeLessThanOrEqual(tileBox.x + tileBox.width + 1);
+    expect(generateBox.y).toBeGreaterThanOrEqual(tileBox.y - 1);
+    const overlapsCamera =
+      generateBox.x < cameraBox.x + cameraBox.width &&
+      generateBox.x + generateBox.width > cameraBox.x &&
+      generateBox.y < cameraBox.y + cameraBox.height &&
+      generateBox.y + generateBox.height > cameraBox.y;
+    expect(overlapsCamera).toBe(false);
+
+    await editor
+      .getByRole("navigation", { name: "Editor sections" })
+      .getByRole("button", { name: "Metadata", exact: true })
+      .click();
+    const uploadButton = editor.getByRole("button", { name: "Upload avatar", exact: true });
+    const metadataGenerateButton = editor.getByRole("button", { name: "Generate with AI", exact: true });
+    await expect(uploadButton).toBeVisible();
+    await expect(metadataGenerateButton).toBeVisible();
+    await page.mouse.move(1, 1);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(uploadButton).toHaveClass(/mari-chrome-control--small/);
+    await expect(metadataGenerateButton).toHaveClass(/mari-chrome-control--small/);
+    const fullImageButton = editor.getByRole("button", { name: "Full image", exact: true });
+    const resetCropButton = editor.getByRole("button", { name: "Reset", exact: true });
+    await expect(fullImageButton).toHaveClass(/mari-editor-action/u);
+    await expect(resetCropButton).toHaveClass(/mari-editor-action/u);
+    await expect(editor.getByText(/^\d+ saved$/u).first()).toHaveClass(/mari-editor-chip--accent/u);
+
+    const touchHoverActive = await metadataGenerateButton.evaluate((element) => element.matches(":hover"));
+    if (!touchHoverActive) {
+      await expect
+        .poll(async () => {
+          const [uploadStyles, generateStyles] = await Promise.all(
+            [uploadButton, metadataGenerateButton].map((button) =>
+              button.evaluate((element) => {
+                const styles = getComputedStyle(element);
+                return {
+                  backgroundColor: styles.backgroundColor,
+                  borderColor: styles.borderColor,
+                  color: styles.color,
+                };
+              }),
+            ),
+          );
+          return JSON.stringify(uploadStyles) === JSON.stringify(generateStyles);
+        })
+        .toBe(true);
+    }
+
+    const editorSections = editor.getByRole("navigation", { name: "Editor sections" });
+    if (panel === "characters") {
+      await editorSections.getByRole("button", { name: "Card", exact: true }).click();
+      const addGreetingButton = editor.getByRole("button", { name: "+ Add", exact: true });
+      await expect(addGreetingButton).toHaveClass(/mari-editor-action--accent/u);
+    }
+
+    await editorSections.getByRole("button", { name: "Lorebook", exact: true }).click();
+    await expect(editor.getByRole("button", { name: "New", exact: true })).toHaveClass(/mari-editor-action/u);
+    await expect(editor.getByRole("button", { name: "Assign Lorebook", exact: true })).toHaveClass(
+      /mari-editor-action--accent/u,
+    );
+
+    await editorSections.getByRole("button", { name: "Colors", exact: true }).click();
+    await expect(editor.getByRole("button", { name: "Extract Colors from Avatar", exact: true })).toHaveClass(
+      /mari-editor-action--accent/u,
+    );
+
+    await editor
+      .locator(".mari-editor-header .mari-editor-action")
+      .first()
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(editor).toHaveCount(0);
+  };
+
+  try {
+    await page.goto("/");
+    await verifyEditor("characters", characterName, characterCreator, characterVersion);
+    await verifyEditor("personas", personaName, personaCreator, personaVersion);
+  } finally {
+    await Promise.all([
+      page.request.delete(`/api/characters/${character.id}`).catch(() => undefined),
+      page.request.delete(`/api/characters/personas/${persona.id}`).catch(() => undefined),
+      page.request.delete(`/api/connections/${connection.id}`).catch(() => undefined),
+    ]);
+  }
 });
 
 test("Convo About Me keeps manual editing and native expanded-editor keyboard behavior", async ({ page }, testInfo) => {
@@ -316,6 +1785,58 @@ test("provider concurrency errors appear in generation toasts", async ({ page },
   }
 });
 
+test("typographic quotes do not pull the Roleplay caret behind later text", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Roleplay quote caret behavior is covered on desktop.");
+
+  const chatResponse = await page.request.post("/api/chats", {
+    data: { name: "Roleplay Quote Caret Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    await page.addInitScript((chatId) => {
+      const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{},"version":65}') as {
+        state: Record<string, unknown>;
+        version: number;
+      };
+      persisted.state.hasCompletedOnboarding = true;
+      persisted.state.quoteFormat = "typographic";
+      localStorage.setItem("marinara-engine-ui", JSON.stringify(persisted));
+      localStorage.setItem("marinara-active-chat-id", chatId);
+    }, chat.id);
+    await page.goto("/");
+
+    const input = page.locator("textarea.mari-chat-input-textarea");
+    const waitForDelayedSelectionRestores = () =>
+      input.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+
+    await input.focus();
+    await page.keyboard.type("wasn't");
+    await waitForDelayedSelectionRestores();
+
+    await expect(input).toHaveValue("wasn’t");
+    await expect.poll(() => input.evaluate((element) => element.selectionStart)).toBe(6);
+    await expect.poll(() => input.evaluate((element) => element.selectionEnd)).toBe(6);
+
+    await input.fill("");
+    await input.focus();
+    await page.keyboard.type('"t');
+    await waitForDelayedSelectionRestores();
+
+    await expect(input).toHaveValue("“t");
+    await expect.poll(() => input.evaluate((element) => element.selectionStart)).toBe(2);
+    await expect.poll(() => input.evaluate((element) => element.selectionEnd)).toBe(2);
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`);
+  }
+});
+
 test("generation fallbacks identify the replacement connection in a toast", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.includes("desktop"), "Fallback toast regression is covered on desktop.");
 
@@ -365,6 +1886,126 @@ test("generation fallbacks identify the replacement connection in a toast", asyn
     await page.request.delete(`/api/chats/${chat.id}`);
   }
 });
+
+for (const mode of ["roleplay", "conversation"] as const) {
+  test(`${mode} exposes reasoning on its first live chunk and retains saved reasoning`, async ({ page }, testInfo) => {
+    const characters: Array<{ id: string; name: string }> = [];
+    if (mode === "conversation") {
+      for (const name of ["Reasoning One", "Reasoning Two"]) {
+        const characterResponse = await page.request.post("/api/characters", {
+          data: { data: { name } },
+        });
+        expect(characterResponse.ok()).toBeTruthy();
+        characters.push({ id: ((await characterResponse.json()) as { id: string }).id, name });
+      }
+    }
+    const chatResponse = await page.request.post("/api/chats", {
+      data: {
+        name: `${mode} Reasoning Smoke`,
+        mode,
+        characterIds: characters.map((character) => character.id),
+      },
+    });
+    expect(chatResponse.ok()).toBeTruthy();
+    const chat = (await chatResponse.json()) as { id: string };
+
+    try {
+      if (mode === "conversation") {
+        const metadataResponse = await page.request.patch(`/api/chats/${chat.id}/metadata`, {
+          data: { conversationSetupComplete: true },
+        });
+        expect(metadataResponse.ok()).toBeTruthy();
+      }
+      const savedMessageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+        data: {
+          role: "assistant",
+          content:
+            mode === "conversation"
+              ? `${characters[0]!.name}: A completed response with saved reasoning.`
+              : "A completed response with saved reasoning.",
+          extra: { thinking: "Saved reasoning remains available." },
+        },
+      });
+      expect(savedMessageResponse.ok()).toBeTruthy();
+      const savedMessage = (await savedMessageResponse.json()) as { id: string };
+
+      await page.addInitScript((chatId) => {
+        localStorage.setItem("marinara-active-chat-id", chatId);
+      }, chat.id);
+      await page.goto("/");
+
+      await updateLiveReasoningState(page, chat.id, "start");
+      const liveMessageId = mode === "roleplay" ? "__streaming__" : "__conversation_live_stream__";
+      const liveMessage = page.locator(`[data-message-id="${liveMessageId}"]`);
+
+      if (mode === "roleplay") {
+        await expect(liveMessage).toBeVisible();
+        await expect(liveMessage.getByText("Thinking…", { exact: true })).toBeVisible();
+      } else {
+        await expect(liveMessage).toHaveCount(0);
+        await expect(page.locator(".mari-typing-indicator")).toBeVisible();
+      }
+      await expect(liveMessage.getByRole("button", { name: "View model thoughts" })).toHaveCount(0);
+
+      await updateLiveReasoningState(page, chat.id, "append-thinking", "First reasoning chunk.");
+      await expect(liveMessage).toBeVisible();
+      const liveThoughtsButton = liveMessage.getByRole("button", { name: "View model thoughts" });
+      await expect(liveThoughtsButton).toBeVisible();
+      await liveThoughtsButton.click();
+
+      const thoughtsDialog = page.getByRole("dialog", { name: "Model Thoughts" });
+      await expect(thoughtsDialog).toBeVisible();
+      await expect(thoughtsDialog).toContainText("First reasoning chunk.");
+
+      await updateLiveReasoningState(page, chat.id, "append-thinking", " Second reasoning chunk.");
+      await expect(thoughtsDialog).toContainText("First reasoning chunk. Second reasoning chunk.");
+      await updateLiveReasoningState(
+        page,
+        chat.id,
+        "append-content",
+        mode === "conversation"
+          ? `${characters[0]!.name}: The visible response begins.`
+          : "The visible response begins.",
+      );
+      await expect(thoughtsDialog).toBeVisible();
+      await expect(thoughtsDialog).toContainText("Second reasoning chunk.");
+      await expect(liveMessage.getByRole("button", { name: "View model thoughts" })).toBeVisible();
+      const closeThoughtsButton = thoughtsDialog.getByRole("button", { name: "Close Model Thoughts" });
+      await expect.poll(() => thoughtsDialog.evaluate((dialog) => dialog.contains(document.activeElement))).toBe(true);
+      await page.keyboard.press("Tab");
+      await expect(closeThoughtsButton).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(closeThoughtsButton).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(thoughtsDialog).toBeHidden();
+      await expect(liveThoughtsButton).toBeFocused();
+
+      await updateLiveReasoningState(page, chat.id, "stop");
+      await expect(liveMessage).toHaveCount(0);
+
+      const savedRow = page.locator(`[data-message-id="${savedMessage.id}"]`);
+      if (testInfo.project.name.includes("mobile")) {
+        await savedRow.click();
+      } else {
+        await savedRow.hover();
+      }
+      const savedThoughtsButton = testInfo.project.name.includes("mobile")
+        ? savedRow.getByRole("button", { name: "View model thoughts" })
+        : savedRow.locator('button[title="View model thoughts"]');
+      await expect(savedThoughtsButton).toBeVisible();
+      await savedThoughtsButton.click();
+      await expect(page.getByRole("dialog", { name: "Model Thoughts" })).toContainText(
+        "Saved reasoning remains available.",
+      );
+    } finally {
+      await updateLiveReasoningState(page, chat.id, "stop").catch(() => undefined);
+      await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+      await Promise.all(
+        characters.map((character) => page.request.delete(`/api/characters/${character.id}`).catch(() => undefined)),
+      );
+    }
+  });
+}
 
 test("Roleplay rewrite streaming follows the rendered message height", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.includes("desktop"), "Roleplay rewrite scrolling is covered on desktop.");
@@ -660,6 +2301,966 @@ test("Roleplay side panels synchronize their slide with the desktop shell resize
   }
 });
 
+test("desktop Tracker stays in the Roleplay gutter without shifting the chat column", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Desktop Tracker gutter behavior is covered on desktop.");
+
+  // Keep this device-local layout test isolated from the shared settings
+  // record used by the parallel browser project.
+  await page.route("**/api/app-settings/ui", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { value: null } });
+      return;
+    }
+    const body = route.request().postDataJSON() as { value?: unknown } | null;
+    await route.fulfill({ json: { value: typeof body?.value === "string" ? body.value : "" } });
+  });
+
+  const chatResponse = await page.request.post("/api/chats", {
+    data: { name: "Tracker Gutter Layout Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const metadataResponse = await page.request.patch(`/api/chats/${chat.id}/metadata`, {
+      data: { enableAgents: true, activeAgentIds: [] },
+    });
+    expect(metadataResponse.ok()).toBeTruthy();
+    await page.addInitScript((chatId) => {
+      const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{},"version":65}') as {
+        state: Record<string, unknown>;
+        version: number;
+      };
+      persisted.state.trackerPanelEnabled = true;
+      persisted.state.trackerPanelOpen = false;
+      persisted.state.trackerPanelSide = "left";
+      persisted.state.trackerPanelSizeProfile = "expanded";
+      persisted.state.trackerPanelHideHudWidgets = false;
+      localStorage.setItem("marinara-engine-ui", JSON.stringify(persisted));
+      localStorage.setItem("marinara-active-chat-id", chatId);
+    }, chat.id);
+    await page.goto("/");
+
+    const main = page.locator('[data-component="CenterContent"]');
+    const chatColumn = page.locator('[data-roleplay-chat-column="true"]');
+    const trackerToggle = page.locator('[data-tracker-panel-toggle="roleplay-hud"]:visible').first();
+    await expect(chatColumn).toBeVisible();
+    await expect(trackerToggle).toBeVisible();
+    const chatColumnBefore = await chatColumn.boundingBox();
+    expect(chatColumnBefore).not.toBeNull();
+
+    await trackerToggle.click();
+    const tracker = page.locator('[data-component="TrackerDataSidebarDesktop.left"]');
+    await expect(tracker).toBeVisible();
+    await tracker.evaluate(async (element) => {
+      await Promise.all(
+        element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)),
+      );
+    });
+
+    const [mainBox, chatColumnAfter, trackerBox] = await Promise.all([
+      main.boundingBox(),
+      chatColumn.boundingBox(),
+      tracker.boundingBox(),
+    ]);
+    expect(mainBox).not.toBeNull();
+    expect(chatColumnAfter).not.toBeNull();
+    expect(trackerBox).not.toBeNull();
+    expect(Math.abs(chatColumnAfter!.x - chatColumnBefore!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(chatColumnAfter!.width - chatColumnBefore!.width)).toBeLessThanOrEqual(1);
+
+    const expectedWidth = Math.min(420, Math.floor(chatColumnAfter!.x - mainBox!.x - 8));
+    expect(Math.abs(trackerBox!.width - expectedWidth)).toBeLessThanOrEqual(1);
+    expect(trackerBox!.x + trackerBox!.width).toBeLessThanOrEqual(chatColumnAfter!.x - 7);
+
+    const trackerContent = tracker.locator(".mari-tracker-panel-scroll");
+    const expectedScale = Math.max(0.65, expectedWidth / 420);
+    const appliedScale = Number(await trackerContent.getAttribute("data-tracker-content-scale"));
+    expect(Math.abs(appliedScale - expectedScale)).toBeLessThanOrEqual(0.001);
+    const emptyTrackerText = tracker.getByText("No tracker data yet.", { exact: true });
+    await expect(emptyTrackerText).toBeVisible();
+    const [emptyTextFontSize, rootFontSize] = await emptyTrackerText.evaluate((element) => [
+      parseFloat(getComputedStyle(element).fontSize),
+      parseFloat(getComputedStyle(document.documentElement).fontSize),
+    ]);
+    expect(Math.abs(emptyTextFontSize - rootFontSize * 0.6875 * expectedScale)).toBeLessThanOrEqual(0.1);
+
+    const trackerContentBox = await trackerContent.boundingBox();
+    expect(trackerContentBox).not.toBeNull();
+    expect(trackerContentBox!.x).toBeGreaterThanOrEqual(trackerBox!.x - 1);
+    expect(trackerContentBox!.x + trackerContentBox!.width).toBeLessThanOrEqual(trackerBox!.x + trackerBox!.width + 1);
+
+    await tracker.getByRole("button", { name: "Open tracker settings" }).click();
+    await expect(tracker.getByRole("toolbar", { name: "Tracker panel settings" })).toBeVisible();
+    await tracker.evaluate(async (element) => {
+      await Promise.all(
+        element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)),
+      );
+    });
+    const horizontalOverflow = await trackerContent.evaluate((root) => {
+      let overflow: {
+        className: string;
+        clientWidth: number;
+        depth: number;
+        scrollWidth: number;
+        tagName: string;
+      } | null = null;
+      const scan = (node: Element, depth: number) => {
+        if (overflow || depth > 6) return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        if (node.scrollWidth > node.clientWidth + 1) {
+          overflow = {
+            className: node.className,
+            clientWidth: node.clientWidth,
+            depth,
+            scrollWidth: node.scrollWidth,
+            tagName: node.tagName,
+          };
+          return;
+        }
+        for (let i = 0; i < node.children.length; i++) {
+          scan(node.children[i]!, depth + 1);
+        }
+      };
+      scan(root, 0);
+      return overflow;
+    });
+    expect(horizontalOverflow).toBeNull();
+
+    await page.reload();
+    await expect(tracker).toBeVisible();
+
+    await tracker.getByRole("button", { name: "Close tracker panel" }).click();
+    await expect(tracker).toBeHidden();
+    await page.reload();
+    await expect(tracker).toBeHidden();
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`);
+  }
+});
+
+test("extension API routes no longer exist", async ({ page }) => {
+  const requests = [
+    page.request.get("/api/extensions"),
+    page.request.post("/api/extensions", { data: { name: "Removed extension" } }),
+    page.request.patch("/api/extensions/removed-extension", { data: { enabled: true } }),
+    page.request.delete("/api/extensions/removed-extension"),
+  ];
+
+  for (const response of await Promise.all(requests)) {
+    expect(response.status()).toBe(404);
+  }
+});
+
+test("legacy browser records are cleaned while extension imports stay locked", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "One browser proves the shared UI-state migration.");
+
+  await page.goto("/");
+  await page.evaluate(() => {
+    const stored = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+      state: Record<string, unknown>;
+      version?: number;
+    };
+    stored.version = 80;
+    stored.state.installedExtensions = [
+      {
+        id: "legacy-browser-code",
+        name: "Legacy browser code",
+        description: "Regression fixture",
+        js: "globalThis.__marinaraBlockedExtensionMarker = true;",
+        enabled: true,
+        installedAt: new Date(0).toISOString(),
+      },
+    ];
+    stored.state.hasMigratedExtensionsToServer = false;
+    localStorage.setItem("marinara-engine-ui", JSON.stringify(stored));
+  });
+  await page.reload();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const stored = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+          state: Record<string, unknown>;
+          version?: number;
+        };
+        return {
+          version: stored.version,
+          hasExtensionRecords: Object.hasOwn(stored.state, "installedExtensions"),
+          hasCleanupFlag: Object.hasOwn(stored.state, "hasMigratedExtensionsToServer"),
+        };
+      }),
+    )
+    .toEqual({ version: 84, hasExtensionRecords: false, hasCleanupFlag: false });
+
+  expect(
+    await page.evaluate(
+      () =>
+        (globalThis as typeof globalThis & { __marinaraBlockedExtensionMarker?: boolean })
+          .__marinaraBlockedExtensionMarker,
+    ),
+  ).toBeUndefined();
+
+  await page.locator('[data-tour="panel-settings"]').click();
+  await page.getByRole("tab", { name: "Addons" }).click();
+  await expect(page.getByText("Personal Extensions", { exact: true }).first()).toBeVisible();
+  await expect(
+    page
+      .getByText(
+        "Ask Professor Mari to create an extension for you. Nothing runs until you enable it and approve the exact code hash.",
+        { exact: true },
+      )
+      .first(),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "New Draft" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import Extension File" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import Extension Folder" })).toHaveCount(0);
+  await expect(page.getByText("External Extensions", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Supported local formats", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Theme Library", { exact: true })).toBeVisible();
+  await expect(page.getByText("Legacy Extension Cleanup", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Extensions have been removed/i)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Import CSS Extension/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Export extension/i })).toHaveCount(0);
+});
+
+test("Personal Extensions default to the Professor Mari-only locked workflow", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-tour="panel-settings"]').click();
+  await page.getByRole("tab", { name: "Addons" }).click();
+
+  await expect(page.getByText("Personal Extensions", { exact: true }).first()).toBeVisible();
+  await expect(
+    page
+      .getByText(
+        "Ask Professor Mari to create an extension for you. Nothing runs until you enable it and approve the exact code hash.",
+        { exact: true },
+      )
+      .first(),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "New Draft" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import Extension File" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import Extension Folder" })).toHaveCount(0);
+  await expect(page.getByText("External Extensions", { exact: true })).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "Advanced" }).click();
+  const importToggle = page.getByLabel("Allow third-party extension imports");
+  const clearAllButton = page.getByRole("button", { name: "Clear All Data" });
+  await expect(clearAllButton).toBeVisible();
+  await expect(importToggle).toBeDisabled();
+  expect(
+    await importToggle.evaluate((toggle) => {
+      const clearAll = [...document.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Clear All Data",
+      );
+      return Boolean(clearAll && (clearAll.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+    }),
+  ).toBe(true);
+
+  const warning = page.getByText(/Third-party extensions may contain malicious or dangerous code\./u);
+  await expect(warning).toBeVisible();
+  const warningColors = await warning.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--primary)";
+    document.body.appendChild(probe);
+    const result = {
+      accent: getComputedStyle(probe).color,
+      warning: getComputedStyle(element).color,
+    };
+    probe.remove();
+    return result;
+  });
+  expect(warningColors.warning).toBe(warningColors.accent);
+});
+
+test("Roleplay Active Context shows rich lorebook activation provenance", async ({ page, request }, testInfo) => {
+  const lorebookId = "roleplay-active-context-smoke-lorebook";
+  const chatResponse = await request.post("/api/chats", {
+    data: { name: "Roleplay Active Context Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+  const metadataResponse = await request.patch(`/api/chats/${chat.id}/metadata`, {
+    data: { activeLorebookIds: [lorebookId] },
+  });
+  expect(metadataResponse.ok()).toBeTruthy();
+
+  await page.route(`**/api/lorebooks/scan/${chat.id}`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        entries: [
+          {
+            id: "semantic-entry",
+            name: "Whispered Archive",
+            content: "The archive answers only to a carefully spoken passphrase.",
+            keys: ["archive", "passphrase"],
+            lorebookId,
+            lorebookName: "Archive Codex",
+            activationSources: ["keyword", "semantic"],
+            order: 20,
+            constant: false,
+            selective: false,
+            matchedKeys: ["archive"],
+            matchType: "semantic",
+            semanticScore: 0.864,
+          },
+          {
+            id: "location-entry",
+            name: "Northland Bank",
+            content: "The bank occupies the northern edge of the square.",
+            keys: ["bank"],
+            lorebookId,
+            lorebookName: "Archive Codex",
+            activationSources: ["current_location"],
+            order: 10,
+            constant: false,
+            selective: true,
+            matchedKeys: ["bank"],
+            matchType: "keyword",
+          },
+        ],
+        budgetSkippedEntries: [
+          {
+            id: "skipped-entry",
+            name: "Sealed Annex",
+            lorebookId,
+            lorebookName: "Archive Codex",
+            matchedKeys: ["annex"],
+            activationSources: ["keyword"],
+            matchType: "keyword",
+            estimatedTokens: 144,
+            lorebookBudget: 400,
+            lorebookUsedTokens: 360,
+            chatBudget: 900,
+            chatUsedTokens: 500,
+            blockedBy: "lorebook",
+          },
+        ],
+        totalTokens: 321,
+        totalEntries: 2,
+      }),
+    });
+  });
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+  }, chat.id);
+
+  try {
+    await page.goto("/");
+    if (testInfo.project.name.includes("mobile")) {
+      await page.getByRole("button", { name: "More options" }).click();
+    }
+    await page.locator('button[aria-label="Active Context"]:visible').click();
+
+    const panel = page.locator('[data-component="RoleplayActiveContextPanel"]');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByText("2 active • ~321 tokens", { exact: true })).toBeVisible();
+    await expect(panel.getByRole("region", { name: "Current location lore" })).toContainText("Northland Bank");
+    await expect(panel.getByText("Whispered Archive", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Vector 0.864", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Archive Codex · keyword, semantic", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Keys: archive, passphrase", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Matched: archive", { exact: true })).toBeVisible();
+
+    await panel.getByText("Whispered Archive", { exact: true }).click();
+    await expect(
+      panel.getByText("The archive answers only to a carefully spoken passphrase.", { exact: true }),
+    ).toBeVisible();
+    await panel.getByText("1 matching lore entry was skipped by token budget", { exact: true }).click();
+    await expect(panel.getByText("Sealed Annex", { exact: true })).toBeVisible();
+    await panel.getByText("Sealed Annex", { exact: true }).click();
+    await expect(panel.getByText("Budget used before entry: 360 / 400", { exact: true })).toBeVisible();
+
+    const bounds = await panel.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(testInfo.project.use.viewport!.width);
+    await testInfo.attach("roleplay-active-context.png", {
+      body: await panel.screenshot(),
+      contentType: "image/png",
+    });
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`, { timeout: 5_000 }).catch(() => undefined);
+  }
+});
+
+test("chat toolbar panels close when their trigger is clicked again across modes", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Desktop toolbar toggle regression.");
+
+  const roleplayResponse = await request.post("/api/chats", {
+    data: { name: "Roleplay Toolbar Toggle Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(roleplayResponse.ok()).toBeTruthy();
+  const roleplayChat = (await roleplayResponse.json()) as { id: string };
+  const summaryTimestamp = new Date().toISOString();
+  const summaryMetadataResponse = await request.patch(`/api/chats/${roleplayChat.id}/metadata`, {
+    data: {
+      summaryEntries: [
+        {
+          id: "toolbar-summary-active-1",
+          kind: "rolling",
+          origin: "manual",
+          title: "Active one",
+          content: "First active summary.",
+          enabled: true,
+          sourceMode: "last",
+          tokenEstimate: 4,
+          createdAt: summaryTimestamp,
+          updatedAt: summaryTimestamp,
+        },
+        {
+          id: "toolbar-summary-active-2",
+          kind: "rolling",
+          origin: "automated",
+          title: "Active two",
+          content: "Second active summary.",
+          enabled: true,
+          sourceMode: "last",
+          tokenEstimate: 4,
+          createdAt: summaryTimestamp,
+          updatedAt: summaryTimestamp,
+        },
+        {
+          id: "toolbar-summary-inactive",
+          kind: "rolling",
+          origin: "manual",
+          title: "Inactive",
+          content: "Disabled summary.",
+          enabled: false,
+          sourceMode: "last",
+          tokenEstimate: 4,
+          createdAt: summaryTimestamp,
+          updatedAt: summaryTimestamp,
+        },
+      ],
+    },
+  });
+  expect(summaryMetadataResponse.ok()).toBeTruthy();
+  const conversationResponse = await request.post("/api/chats", {
+    data: { name: "Conversation Toolbar Toggle Smoke", mode: "conversation", characterIds: [] },
+  });
+  expect(conversationResponse.ok()).toBeTruthy();
+  const conversationChat = (await conversationResponse.json()) as { id: string };
+  const gameResponse = await request.post("/api/chats", {
+    data: { name: "Game Toolbar Toggle Smoke", mode: "game", characterIds: [] },
+  });
+  expect(gameResponse.ok()).toBeTruthy();
+  const gameChat = (await gameResponse.json()) as { id: string };
+  const gameMetadataResponse = await request.patch(`/api/chats/${gameChat.id}/metadata`, {
+    data: {
+      gameId: "toolbar-toggle-smoke-game",
+      gameSessionStatus: "active",
+      gameSessionNumber: 1,
+      gameIntroPresented: true,
+    },
+  });
+  expect(gameMetadataResponse.ok()).toBeTruthy();
+  const gameMessageResponse = await request.post(`/api/chats/${gameChat.id}/messages`, {
+    data: { role: "assistant", content: "The toolbar toggle smoke session begins." },
+  });
+  expect(gameMessageResponse.ok()).toBeTruthy();
+
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+  }, roleplayChat.id);
+
+  try {
+    await page.goto("/");
+
+    const expectSharedDrawerToggles = async () => {
+      const galleryButton = page.getByRole("button", { name: "Gallery", exact: true }).filter({ visible: true });
+      await expect(galleryButton).toHaveCount(1);
+      await galleryButton.click();
+      await expect(page.locator(".mari-chat-gallery-drawer")).toBeVisible();
+      await galleryButton.click();
+      await expect(page.locator(".mari-chat-gallery-drawer")).toHaveCount(0);
+
+      const settingsButton = page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true });
+      await expect(settingsButton).toHaveCount(1);
+      await settingsButton.click();
+      await expect(page.locator(".mari-chat-settings-drawer")).toBeVisible();
+      await settingsButton.click();
+      await expect(page.locator(".mari-chat-settings-drawer")).toHaveCount(0);
+    };
+
+    await expectSharedDrawerToggles();
+
+    const summaryButton = page.getByRole("button", { name: "Chat Summary (2 active summaries)", exact: true });
+    await expect(summaryButton).toContainText("2");
+    await expect(summaryButton).not.toHaveClass(/marinara-chat-toolbar-button--active/);
+    const summaryPanel = page.locator("[data-chat-floating-panel]").filter({ hasText: "Chat Summary" });
+    await summaryButton.click();
+    await expect(summaryPanel).toBeVisible();
+    await summaryButton.click();
+    await expect(summaryPanel).toHaveCount(0);
+
+    const setActiveChat = async (chatId: string) => {
+      await page.evaluate(async (nextChatId) => {
+        const module = await import("/src/stores/chat.store.ts");
+        module.useChatStore.getState().setActiveChatId(nextChatId);
+      }, chatId);
+    };
+
+    await setActiveChat(conversationChat.id);
+    await expectSharedDrawerToggles();
+    await setActiveChat(gameChat.id);
+    await expectSharedDrawerToggles();
+  } finally {
+    await Promise.all([
+      request.delete(`/api/chats/${roleplayChat.id}`),
+      request.delete(`/api/chats/${conversationChat.id}`),
+      request.delete(`/api/chats/${gameChat.id}`),
+    ]);
+  }
+});
+
+test("roleplay quick preset editor uses chat settings spacing and surfaces", async ({ page, request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Desktop Chat Settings compact-editor regression.");
+
+  const suffix = Date.now().toString(36);
+  const presetResponse = await request.post("/api/prompts", {
+    data: { name: `Quick Preset ${suffix}`, description: "Chat Settings compact-editor fixture." },
+  });
+  expect(presetResponse.ok()).toBeTruthy();
+  const preset = (await presetResponse.json()) as { id: string };
+  const sectionResponse = await request.post(`/api/prompts/${preset.id}/sections`, {
+    data: {
+      identifier: `quick_section_${suffix}`,
+      name: "Quick Section",
+      content: "Stay concise.",
+      role: "system",
+    },
+  });
+  expect(sectionResponse.ok()).toBeTruthy();
+  const groupResponse = await request.post(`/api/prompts/${preset.id}/groups`, {
+    data: { name: "Quick Group" },
+  });
+  expect(groupResponse.ok()).toBeTruthy();
+  const chatResponse = await request.post("/api/chats", {
+    data: {
+      name: "Quick Preset Drawer Smoke",
+      mode: "roleplay",
+      characterIds: [],
+      promptPresetId: preset.id,
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+  }, chat.id);
+
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true }).click();
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    await expect(drawer).toBeVisible();
+    await drawer.getByText("Prompt Preset", { exact: true }).click();
+
+    const quickEditor = drawer.locator(".mari-quick-preset-editor");
+    await expect(quickEditor).toBeVisible();
+    await expect(drawer.getByText("Preset sections", { exact: true })).toBeVisible();
+    await expect(drawer.locator('[data-prompt-preset-chevron="select"]')).toBeVisible();
+
+    const toolbar = quickEditor.locator(".mari-editor-toolbar");
+    const firstToolbarControl = toolbar.locator("button").first();
+    const [toolbarBox, firstToolbarControlBox] = await Promise.all([
+      toolbar.boundingBox(),
+      firstToolbarControl.boundingBox(),
+    ]);
+    expect(toolbarBox).not.toBeNull();
+    expect(firstToolbarControlBox).not.toBeNull();
+    if (toolbarBox && firstToolbarControlBox) {
+      expect(firstToolbarControlBox.y - toolbarBox.y).toBeGreaterThanOrEqual(4);
+    }
+
+    const sectionCard = quickEditor.locator('[data-touch-reorder-item="preset-section"]').first();
+    await expect(sectionCard).toBeVisible();
+    await expect
+      .poll(() =>
+        sectionCard.evaluate((element) => {
+          const probe = document.createElement("div");
+          probe.style.background = "var(--marinara-chat-chrome-button-bg)";
+          element.appendChild(probe);
+          const expected = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return getComputedStyle(element).backgroundColor === expected;
+        }),
+      )
+      .toBe(true);
+  } finally {
+    await Promise.all([request.delete(`/api/chats/${chat.id}`), request.delete(`/api/prompts/${preset.id}`)]);
+  }
+});
+
+test("mobile roleplay quick preset editor keeps marker and metadata controls compact", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.skip(!testInfo.project.name.includes("mobile"), "Mobile Chat Settings compact-editor regression.");
+
+  const suffix = Date.now().toString(36);
+  const presetResponse = await request.post("/api/prompts", {
+    data: { name: `Mobile Quick Preset ${suffix}`, description: "Mobile compact-editor fixture." },
+  });
+  expect(presetResponse.ok()).toBeTruthy();
+  const preset = (await presetResponse.json()) as { id: string };
+  const groupResponse = await request.post(`/api/prompts/${preset.id}/groups`, {
+    data: { name: "Mobile Group" },
+  });
+  expect(groupResponse.ok()).toBeTruthy();
+  const group = (await groupResponse.json()) as { id: string };
+  const sectionResponse = await request.post(`/api/prompts/${preset.id}/sections`, {
+    data: {
+      identifier: `mobile_quick_section_${suffix}`,
+      name: "Regular Section",
+      content: "Stay concise.",
+      role: "system",
+    },
+  });
+  expect(sectionResponse.ok()).toBeTruthy();
+  const markerResponse = await request.post(`/api/prompts/${preset.id}/sections`, {
+    data: {
+      identifier: `mobile_quick_marker_${suffix}`,
+      name: "Character Marker",
+      content: "",
+      role: "system",
+      isMarker: true,
+      markerConfig: { type: "character" },
+      injectionPosition: "ordered",
+      groupId: group.id,
+    },
+  });
+  expect(markerResponse.ok()).toBeTruthy();
+  const variableResponse = await request.post(`/api/prompts/${preset.id}/variables`, {
+    data: {
+      variableName: `MOBILE_${suffix}`,
+      question: "Choose a mobile option",
+      options: [
+        { id: `mobile_${suffix}_a`, label: "Option A", value: "value_a" },
+        { id: `mobile_${suffix}_b`, label: "Option B", value: "value_b" },
+      ],
+    },
+  });
+  expect(variableResponse.ok()).toBeTruthy();
+  const chatResponse = await request.post("/api/chats", {
+    data: {
+      name: "Mobile Quick Preset Drawer Smoke",
+      mode: "roleplay",
+      characterIds: [],
+      promptPresetId: preset.id,
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+  }, chat.id);
+
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "More options", exact: true }).click();
+    await page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true }).click();
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    await expect(drawer).toBeVisible();
+    await drawer.getByText("Prompt Preset", { exact: true }).click();
+
+    const quickEditor = drawer.locator(".mari-quick-preset-editor");
+    await expect(quickEditor).toBeVisible();
+    const markerSection = quickEditor.locator('[data-preset-marker-section="true"]');
+    const regularSection = quickEditor.locator('[data-touch-reorder-item="preset-section"]').filter({
+      hasText: "Regular Section",
+    });
+    await expect(markerSection).toBeVisible();
+    await expect(markerSection.locator("[data-preset-marker-badge]")).toBeHidden();
+    await expect(markerSection.locator("[data-preset-section-group-badge]")).toBeHidden();
+    await expect
+      .poll(async () => {
+        const [markerBackground, regularBackground] = await Promise.all([
+          markerSection.evaluate((element) => getComputedStyle(element).backgroundColor),
+          regularSection.evaluate((element) => getComputedStyle(element).backgroundColor),
+        ]);
+        return markerBackground !== regularBackground;
+      })
+      .toBe(true);
+
+    await markerSection.locator("[data-preset-section-toggle]").click();
+    for (const selector of [
+      "[data-preset-section-role]",
+      "[data-preset-section-position]",
+      "[data-preset-section-group]",
+    ]) {
+      const control = markerSection.locator(selector);
+      await expect(control).toBeVisible();
+      const controlBox = await control.boundingBox();
+      expect(controlBox).not.toBeNull();
+      if (controlBox) expect(controlBox.height).toBeLessThanOrEqual(32);
+    }
+    await expect
+      .poll(() => quickEditor.evaluate((element) => element.scrollWidth <= element.clientWidth + 1))
+      .toBe(true);
+
+    const variableCount = quickEditor.locator("[data-preset-variable-count]");
+    const addVariableButton = quickEditor.getByRole("button", { name: "Add Variable", exact: true });
+    const [variableCountBox, addVariableBox] = await Promise.all([
+      variableCount.boundingBox(),
+      addVariableButton.boundingBox(),
+    ]);
+    expect(variableCountBox).not.toBeNull();
+    expect(addVariableBox).not.toBeNull();
+    if (variableCountBox && addVariableBox) {
+      const horizontalGap = addVariableBox.x - (variableCountBox.x + variableCountBox.width);
+      const wrappedGap = addVariableBox.y - (variableCountBox.y + variableCountBox.height);
+      expect(horizontalGap >= 8 || wrappedGap >= 4).toBe(true);
+    }
+  } finally {
+    await Promise.allSettled([request.delete(`/api/chats/${chat.id}`), request.delete(`/api/prompts/${preset.id}`)]);
+  }
+});
+
+test("Chat Settings edits only the selected cards and lorebook entries inline", async ({ page, request }, testInfo) => {
+  const suffix = Date.now().toString(36);
+  const characterName = `Inline Character ${suffix}`;
+  const personaName = `Inline Persona ${suffix}`;
+  const lorebookName = `Inline Lorebook ${suffix}`;
+  const characterResponse = await request.post("/api/characters", {
+    data: {
+      data: {
+        name: characterName,
+        description: "Original character description.",
+        personality: "Careful and observant.",
+        scenario: "A quiet observatory.",
+        first_mes: "This opening must remain unchanged.",
+        mes_example: "<START>\n{{char}}: Watch the stars.",
+        creator_notes: "",
+        system_prompt: "",
+        post_history_instructions: "",
+        tags: [],
+        creator: "",
+        character_version: "1.0",
+        alternate_greetings: ["The telescope is ready."],
+        extensions: {
+          talkativeness: 0.5,
+          fav: false,
+          world: "",
+          depth_prompt: { prompt: "", depth: 4, role: "system" },
+          backstory: "Raised among astronomers.",
+          appearance: "Silver spectacles and an ink-blue coat.",
+        },
+        character_book: null,
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+  const unselectedCharacterResponse = await request.post("/api/characters", {
+    data: { data: { name: `Unselected Character ${suffix}` } },
+  });
+  expect(unselectedCharacterResponse.ok()).toBeTruthy();
+  const unselectedCharacter = (await unselectedCharacterResponse.json()) as { id: string };
+  const personaResponse = await request.post("/api/characters/personas", {
+    data: {
+      name: personaName,
+      description: "Original persona description.",
+      personality: "Inquisitive.",
+      scenario: "Visiting the observatory.",
+      backstory: "A traveling scholar.",
+      appearance: "A green traveling cloak.",
+    },
+  });
+  expect(personaResponse.ok()).toBeTruthy();
+  const persona = (await personaResponse.json()) as { id: string };
+  const lorebookResponse = await request.post("/api/lorebooks", {
+    data: {
+      name: lorebookName,
+      description: "Inline editor fixture.",
+      category: "world",
+      enabled: true,
+    },
+  });
+  expect(lorebookResponse.ok()).toBeTruthy();
+  const lorebook = (await lorebookResponse.json()) as { id: string };
+  const firstEntryResponse = await request.post(`/api/lorebooks/${lorebook.id}/entries`, {
+    data: {
+      name: "Celestial Archive",
+      content: "The archive opens at midnight.",
+      keys: ["archive"],
+      preventRecursion: true,
+    },
+  });
+  expect(firstEntryResponse.ok()).toBeTruthy();
+  const firstEntry = (await firstEntryResponse.json()) as { id: string };
+  const secondEntryResponse = await request.post(`/api/lorebooks/${lorebook.id}/entries`, {
+    data: {
+      name: "Northern Telescope",
+      content: "The northern telescope tracks comets.",
+      keys: ["telescope"],
+      preventRecursion: true,
+    },
+  });
+  expect(secondEntryResponse.ok()).toBeTruthy();
+  const secondEntry = (await secondEntryResponse.json()) as { id: string };
+  const chatResponse = await request.post("/api/chats", {
+    data: {
+      name: "Inline Chat Settings Smoke",
+      mode: "roleplay",
+      characterIds: [character.id],
+      personaId: persona.id,
+    },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+  const metadataResponse = await request.patch(`/api/chats/${chat.id}/metadata`, {
+    data: { activeLorebookIds: [lorebook.id] },
+  });
+  expect(metadataResponse.ok()).toBeTruthy();
+
+  const detailGetPaths: string[] = [];
+  page.on("request", (browserRequest) => {
+    if (browserRequest.method() !== "GET") return;
+    detailGetPaths.push(new URL(browserRequest.url()).pathname);
+  });
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+  }, chat.id);
+
+  try {
+    await page.goto("/");
+    if (testInfo.project.name.includes("mobile")) {
+      await page.getByRole("button", { name: "More options", exact: true }).click();
+    }
+    await page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true }).click();
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    await expect(drawer).toBeVisible();
+    expect(detailGetPaths).not.toContain(`/api/characters/${unselectedCharacter.id}`);
+    expect(detailGetPaths).not.toContain(`/api/lorebooks/${lorebook.id}/entries`);
+    const accentColor = "rgb(20, 184, 166)";
+    await page.evaluate((accent) => {
+      document.documentElement.style.setProperty("--marinara-chat-chrome-accent", accent);
+      document.documentElement.style.setProperty("--destructive", "rgb(255, 0, 0)");
+    }, accentColor);
+
+    await drawer.getByText("Persona", { exact: true }).first().click();
+    const removePersonaButton = drawer.locator('[data-chat-settings-remove-resource="persona"]');
+    await expect(removePersonaButton).toHaveCount(1);
+    expect(await removePersonaButton.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+    if (!testInfo.project.name.includes("mobile")) {
+      await removePersonaButton.hover();
+      await expect(removePersonaButton).toHaveCSS("color", accentColor);
+    }
+    await drawer.getByRole("button", { name: "Edit persona card", exact: true }).click();
+    const personaEditor = drawer.locator(`[data-chat-settings-inline-card-editor="persona:${persona.id}"]`);
+    await expect(personaEditor).toBeVisible();
+    expect(detailGetPaths).not.toContain(`/api/characters/${unselectedCharacter.id}`);
+    const personaDescription = personaEditor.getByLabel("Description", { exact: true });
+    await personaDescription.fill("Updated persona description.");
+    await personaEditor.getByLabel("Personality", { exact: true }).focus();
+    await expect
+      .poll(async () => {
+        const response = await request.get(`/api/characters/personas/${persona.id}`);
+        const saved = (await response.json()) as { description?: string };
+        return saved.description;
+      })
+      .toBe("Updated persona description.");
+
+    await drawer.getByText("Characters", { exact: true }).first().click();
+    const removeCharacterButton = drawer.locator('[data-chat-settings-remove-resource="character"]');
+    await expect(removeCharacterButton).toHaveCount(1);
+    expect(await removeCharacterButton.getAttribute("class")).not.toMatch(/destructive|pink|red|rose/iu);
+    if (!testInfo.project.name.includes("mobile")) {
+      await removeCharacterButton.hover();
+      await expect(removeCharacterButton).toHaveCSS("color", accentColor);
+    }
+    await drawer.getByRole("button", { name: "Edit character card", exact: true }).click();
+    const characterEditor = drawer.locator(`[data-chat-settings-inline-card-editor="character:${character.id}"]`);
+    await expect(characterEditor).toBeVisible();
+    await expect(personaEditor).toHaveCount(0);
+    expect(detailGetPaths).not.toContain(`/api/characters/${unselectedCharacter.id}`);
+    await expect(characterEditor.getByLabel("First Message", { exact: true })).toHaveCount(0);
+    await expect
+      .poll(() =>
+        characterEditor
+          .locator("textarea[aria-label]")
+          .evaluateAll((textareas) => textareas.map((textarea) => textarea.getAttribute("aria-label"))),
+      )
+      .toEqual(["Description", "Personality", "Backstory", "Appearance", "Scenario", "Example Dialogue"]);
+    await expect(characterEditor.getByLabel("Alternate Greeting #1", { exact: true })).toHaveCount(0);
+
+    await characterEditor.getByRole("button", { name: "Expand Description", exact: true }).click();
+    const expandedCardField = page.locator('[data-component="ExpandedTextarea"]');
+    await expect(expandedCardField).toBeVisible();
+    await expandedCardField.locator("textarea").fill("Updated character description.");
+    await expandedCardField.getByRole("button", { name: "Collapse", exact: true }).click();
+    await expect
+      .poll(async () => {
+        const response = await request.get(`/api/characters/${character.id}`);
+        const saved = (await response.json()) as { data: string };
+        const data = JSON.parse(saved.data) as {
+          alternate_greetings?: string[];
+          description?: string;
+          first_mes?: string;
+        };
+        return {
+          alternateGreetings: data.alternate_greetings,
+          description: data.description,
+          firstMessage: data.first_mes,
+        };
+      })
+      .toEqual({
+        alternateGreetings: ["The telescope is ready."],
+        description: "Updated character description.",
+        firstMessage: "This opening must remain unchanged.",
+      });
+
+    await drawer.getByText("Lorebooks", { exact: true }).first().click();
+    expect(detailGetPaths).not.toContain(`/api/lorebooks/${lorebook.id}/entries`);
+    await drawer.getByRole("button", { name: "Edit lorebook entries", exact: true }).click();
+    const lorebookEditor = drawer.locator(`[data-chat-settings-inline-lorebook-editor="${lorebook.id}"]`);
+    await expect(lorebookEditor).toBeVisible();
+    await expect
+      .poll(() => detailGetPaths.filter((path) => path === `/api/lorebooks/${lorebook.id}/entries`).length)
+      .toBe(1);
+    const firstEntryRow = lorebookEditor.locator(`[data-lorebook-entry-row-id="${firstEntry.id}"]`);
+    const secondEntryRow = lorebookEditor.locator(`[data-lorebook-entry-row-id="${secondEntry.id}"]`);
+    await expect(firstEntryRow).toBeVisible();
+    await expect(secondEntryRow).toBeVisible();
+    await firstEntryRow.getByRole("button", { name: "Expand entry", exact: true }).click();
+    await expect(firstEntryRow.locator("textarea")).toHaveCount(2);
+    await secondEntryRow.getByRole("button", { name: "Expand entry", exact: true }).click();
+    await expect(firstEntryRow.locator("textarea")).toHaveCount(0);
+    const secondEntryContent = secondEntryRow.locator("textarea").last();
+    await secondEntryContent.fill("The northern telescope now tracks auroras.");
+    await secondEntryRow.getByText("Content", { exact: true }).click();
+    await expect
+      .poll(async () => {
+        const response = await request.get(`/api/lorebooks/${lorebook.id}/entries`);
+        const saved = (await response.json()) as Array<{ id: string; content: string }>;
+        return saved.find((entry) => entry.id === secondEntry.id)?.content;
+      })
+      .toBe("The northern telescope now tracks auroras.");
+    await secondEntryRow.getByRole("button", { name: "Expand editor", exact: true }).last().click();
+    await expect(page.locator('[data-component="ExpandedMacroEditor"]')).toBeVisible();
+    expect(detailGetPaths).not.toContain(`/api/characters/${unselectedCharacter.id}`);
+  } finally {
+    await Promise.all([
+      request.delete(`/api/chats/${chat.id}`).catch(() => undefined),
+      request.delete(`/api/lorebooks/${lorebook.id}`).catch(() => undefined),
+      request.delete(`/api/characters/${character.id}`).catch(() => undefined),
+      request.delete(`/api/characters/${unselectedCharacter.id}`).catch(() => undefined),
+      request.delete(`/api/characters/personas/${persona.id}`).catch(() => undefined),
+    ]);
+  }
+});
+
 test("rewrite shield switches repeatedly between original and rewritten message versions", async ({
   page,
 }, testInfo) => {
@@ -770,6 +3371,487 @@ test("historical Game Peek Prompt returns the exact selected turn request", asyn
     ]);
   } finally {
     await request.delete(`/api/chats/${chat.id}`);
+  }
+});
+
+test("game widget edits preserve their live numeric values", async ({ request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Game widget persistence is covered on desktop.");
+
+  const chatResponse = await request.post("/api/chats", {
+    data: { name: "Game Widget Value Smoke", mode: "game", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    const widgets = [
+      {
+        id: "party-health",
+        type: "gauge",
+        label: "Party health",
+        position: "hud_left",
+        config: { startingValue: 20, value: 55, max: 100 },
+      },
+    ];
+    const updateResponse = await request.put(`/api/game/${chat.id}/widgets`, { data: { widgets } });
+    expect(updateResponse.ok()).toBeTruthy();
+
+    const storedResponse = await request.get(`/api/chats/${chat.id}`);
+    expect(storedResponse.ok()).toBeTruthy();
+    const storedChat = (await storedResponse.json()) as { metadata: string | Record<string, unknown> };
+    const metadata =
+      typeof storedChat.metadata === "string"
+        ? (JSON.parse(storedChat.metadata) as Record<string, unknown>)
+        : storedChat.metadata;
+    const storedWidgets = metadata.gameWidgetState as typeof widgets;
+    expect(storedWidgets[0]?.config).toMatchObject({ startingValue: 20, value: 55, max: 100 });
+  } finally {
+    await request.delete(`/api/chats/${chat.id}`);
+  }
+});
+
+test("Game character sheet Retry remains a draft until Save", async ({ page, request }, testInfo) => {
+  const suffix = Date.now().toString(36);
+  const characterName = `Retry Sheet Character ${suffix}`;
+  const personaName = `Retry Sheet Persona ${suffix}`;
+  const personaRpgStats = {
+    enabled: true,
+    attributes: [{ name: "INT", value: 16 }],
+    hp: { value: 18, max: 18 },
+    pools: [{ name: "Focus", value: 8, max: 8, color: "#60a5fa" }],
+  };
+  const originalCard = {
+    name: characterName,
+    shortDescription: "Original saved sheet.",
+    class: "Scout",
+    abilities: ["Trail Sense"],
+    strengths: ["Patience"],
+    weaknesses: ["Deep water"],
+    extra: { oath: "Find the tide keys" },
+    rpgStats: {
+      attributes: [{ name: "WIS", value: 14 }],
+      hp: { value: 24, max: 24 },
+      pools: [{ name: "HP", value: 24, max: 24, color: "#a78bfa" }],
+    },
+  };
+  const regeneratedCard = {
+    name: characterName,
+    shortDescription: "A tide-wise scout shaped by the flooded vault.",
+    class: "Chronomancer",
+    abilities: ["Tide Step", "Read the Lost Hour"],
+    strengths: ["Calm under pressure"],
+    weaknesses: ["Overextends for the party"],
+    extra: { oath: "Recover every tide key" },
+    rpgStats: { hp: { value: 1, max: 1 } },
+  };
+  const providerRequests: Array<Record<string, unknown>> = [];
+  const providerServer = createServer((incoming, response) => {
+    const chunks: Buffer[] = [];
+    incoming.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    incoming.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      if (incoming.method !== "POST" || incoming.url !== "/v1/chat/completions") {
+        response.writeHead(404, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ error: "Unexpected test provider request" }));
+        return;
+      }
+      providerRequests.push(JSON.parse(body) as Record<string, unknown>);
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: `character-sheet-retry-${providerRequests.length}`,
+          object: "chat.completion",
+          created: Math.floor(Date.now() / 1000),
+          model: "character-sheet-retry-model",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: JSON.stringify(regeneratedCard) },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 80, total_tokens: 180 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, "127.0.0.1", resolve));
+  let connectionId: string | undefined;
+  let characterId: string | undefined;
+  let personaId: string | undefined;
+  let chatId: string | undefined;
+
+  try {
+    const providerAddress = providerServer.address();
+    if (!providerAddress || typeof providerAddress === "string") {
+      throw new Error("Character sheet retry provider fixture did not bind to a TCP port");
+    }
+    const connectionResponse = await request.post("/api/connections", {
+      data: {
+        name: `Character Sheet Retry Provider ${suffix}`,
+        provider: "custom",
+        baseUrl: `http://127.0.0.1:${providerAddress.port}/v1`,
+        apiKey: "e2e-character-sheet-retry",
+        model: "character-sheet-retry-model",
+        maxContext: 128000,
+      },
+    });
+    expect(connectionResponse.ok()).toBeTruthy();
+    const connection = (await connectionResponse.json()) as { id: string };
+    connectionId = connection.id;
+    const characterResponse = await request.post("/api/characters", {
+      data: {
+        data: {
+          name: characterName,
+          description: "A careful scout who reads the weather.",
+          personality: "Patient and observant.",
+          scenario: "Traveling through a drowned city.",
+        },
+      },
+    });
+    expect(characterResponse.ok()).toBeTruthy();
+    const character = (await characterResponse.json()) as { id: string };
+    characterId = character.id;
+    const personaResponse = await request.post("/api/characters/personas", {
+      data: {
+        name: personaName,
+        description: "A memory-weaver who maps the drowned city's forgotten roads.",
+        personaStats: JSON.stringify({ rpgStats: personaRpgStats }),
+      },
+    });
+    expect(personaResponse.ok()).toBeTruthy();
+    const persona = (await personaResponse.json()) as { id: string };
+    personaId = persona.id;
+
+    const chatResponse = await request.post("/api/chats", {
+      data: {
+        name: `Character Sheet Retry Smoke ${suffix}`,
+        mode: "game",
+        characterIds: [character.id],
+        connectionId: connection.id,
+      },
+    });
+    expect(chatResponse.ok()).toBeTruthy();
+    const chat = (await chatResponse.json()) as { id: string };
+    chatId = chat.id;
+    const metadataResponse = await request.patch(`/api/chats/${chat.id}/metadata`, {
+      data: {
+        gameId: `character-sheet-retry-${suffix}`,
+        gameSessionStatus: "active",
+        gameSessionNumber: 1,
+        gameIntroPresented: true,
+        gamePartyCharacterIds: [character.id],
+        gameCharacterCards: [originalCard],
+        gameWorldOverview: "A drowned city beneath a glass sea.",
+        gameStoryArc: "Recover the seven tide keys before the Leviathan wakes.",
+        gamePlotTwists: ["The cartographer serves the Leviathan."],
+        gamePreviousSessionSummaries: [
+          { sessionNumber: 0, summary: "The party opened the first lock and found a broken tide compass." },
+        ],
+        gameSetupConfig: {
+          genre: "Fantasy",
+          setting: "A drowned city beneath a glass sea",
+          tone: "Adventurous",
+          difficulty: "Normal",
+          playerGoals: "Recover the seven tide keys",
+          gmMode: "standalone",
+          rating: "sfw",
+          partyCharacterIds: [character.id],
+          language: "English",
+        },
+      },
+    });
+    expect(metadataResponse.ok()).toBeTruthy();
+    expect(
+      (
+        await request.post(`/api/chats/${chat.id}/messages`, {
+          data: { role: "assistant", content: "The party reaches the first flooded vault." },
+        })
+      ).ok(),
+    ).toBeTruthy();
+
+    await page.addInitScript(
+      ({ activeChatId }) => {
+        localStorage.setItem("marinara-active-chat-id", activeChatId);
+        const stored = JSON.parse(localStorage.getItem("marinara-engine-ui") || '{"state":{}}') as {
+          state?: Record<string, unknown>;
+          version?: number;
+        };
+        localStorage.setItem(
+          "marinara-engine-ui",
+          JSON.stringify({
+            ...stored,
+            state: { ...(stored.state ?? {}), gameTutorialDisabled: true },
+            version: 82,
+          }),
+        );
+      },
+      { activeChatId: chat.id },
+    );
+
+    const readStoredCard = async () => {
+      const response = await request.get(`/api/chats/${chat.id}`);
+      const storedChat = (await response.json()) as { metadata: string | Record<string, unknown> };
+      const metadata =
+        typeof storedChat.metadata === "string"
+          ? (JSON.parse(storedChat.metadata) as Record<string, unknown>)
+          : storedChat.metadata;
+      return (metadata.gameCharacterCards as Array<Record<string, unknown>>)[0];
+    };
+
+    await page.goto("/");
+    if (testInfo.project.name.includes("mobile")) {
+      await page.getByTitle("Open party members").click();
+    }
+    await page.getByTitle(`${characterName} - Click to open character sheet`).filter({ visible: true }).click();
+    const sheet = page.locator('[data-component="GameCharacterSheet"]');
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("button", { name: "Edit sheet" }).click();
+
+    const classInput = sheet.getByPlaceholder("Class or role");
+    await expect(classInput).toHaveValue("Scout");
+    await sheet.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(classInput).toHaveValue("Chronomancer");
+    expect((await readStoredCard())?.class).toBe("Scout");
+    await page.mouse.move(0, 0);
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+
+    await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+    await sheet.getByRole("button", { name: "Edit sheet" }).click();
+    await expect(classInput).toHaveValue("Scout");
+
+    await sheet.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(classInput).toHaveValue("Chronomancer");
+    await page.mouse.move(0, 0);
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+    await sheet.getByRole("button", { name: "Save sheet" }).click();
+    await expect(page.getByRole("heading", { name: characterName })).toHaveCount(0);
+    await expect.poll(async () => (await readStoredCard())?.class).toBe("Chronomancer");
+    expect((await readStoredCard())?.rpgStats).toEqual(originalCard.rpgStats);
+
+    const personaRetryResponse = await request.post("/api/game/character-sheet/regenerate", {
+      data: {
+        chatId: chat.id,
+        characterId: `persona:${persona.id}`,
+        characterName: personaName,
+        connectionId: connection.id,
+      },
+    });
+    expect(personaRetryResponse.ok()).toBeTruthy();
+    const personaRetry = (await personaRetryResponse.json()) as {
+      gameCard: { rpgStats?: Record<string, unknown> };
+    };
+    expect(personaRetry.gameCard.rpgStats).toEqual(personaRpgStats);
+
+    expect(providerRequests).toHaveLength(3);
+    for (const providerRequest of providerRequests.slice(0, 2)) {
+      expect(providerRequest).toMatchObject({
+        model: "character-sheet-retry-model",
+        stream: false,
+      });
+      const prompt = JSON.stringify(providerRequest.messages);
+      expect(prompt).toContain("A careful scout who reads the weather.");
+      expect(prompt).toContain("The party reaches the first flooded vault.");
+      expect(prompt).toContain("The party opened the first lock and found a broken tide compass.");
+      expect(prompt).toContain(`Regenerate only ${characterName}'s character sheet now.`);
+    }
+    const personaPrompt = JSON.stringify(providerRequests[2]?.messages);
+    expect(personaPrompt).toContain("A memory-weaver who maps the drowned city's forgotten roads.");
+    expect(personaPrompt).toContain(`Regenerate only ${personaName}'s character sheet now.`);
+  } finally {
+    await Promise.all([
+      chatId ? request.delete(`/api/chats/${chatId}`).catch(() => undefined) : Promise.resolve(),
+      personaId ? request.delete(`/api/characters/personas/${personaId}`).catch(() => undefined) : Promise.resolve(),
+      characterId ? request.delete(`/api/characters/${characterId}`).catch(() => undefined) : Promise.resolve(),
+      connectionId ? request.delete(`/api/connections/${connectionId}`).catch(() => undefined) : Promise.resolve(),
+    ]);
+    await new Promise<void>((resolve, reject) => {
+      providerServer.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("NPC avatar uploads accept Cyrillic character names", async ({ request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "NPC avatar upload compatibility is covered on desktop.");
+
+  const chatResponse = await request.post("/api/chats", {
+    data: { name: "Unicode NPC Avatar Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    const uploadResponse = await request.post(`/api/avatars/npc/${chat.id}`, {
+      data: {
+        name: "Корвин",
+        avatar: `data:image/gif;base64,${TRANSPARENT_GIF_BASE64}`,
+      },
+    });
+    expect(uploadResponse.ok()).toBeTruthy();
+    const upload = (await uploadResponse.json()) as { avatarPath: string };
+    expect(decodeURIComponent(upload.avatarPath)).toContain("/корвин.gif?");
+
+    const imageResponse = await request.get(upload.avatarPath);
+    expect(imageResponse.ok()).toBeTruthy();
+    expect(imageResponse.headers()["content-type"]).toBe("image/gif");
+  } finally {
+    await request.delete(`/api/chats/${chat.id}`);
+  }
+});
+
+test("PocketTTS discovers server voices and uses its speech endpoint", async ({ page, request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "PocketTTS routing is covered on desktop.");
+
+  let receivedPath = "";
+  let receivedContentType = "";
+  let receivedBody = "";
+  const pocketTts = createServer((incoming, response) => {
+    const chunks: Buffer[] = [];
+    incoming.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    incoming.on("end", () => {
+      receivedPath = incoming.url ?? "";
+      receivedContentType = String(incoming.headers["content-type"] ?? "");
+      receivedBody = Buffer.concat(chunks).toString("utf8");
+      if (incoming.method === "GET" && incoming.url === "/v1/voices") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            object: "list",
+            data: [
+              { id: "alba", name: "Alba", object: "voice", type: "builtin" },
+              { id: "AgentCobra.wav", name: "Agent Cobra", object: "voice", type: "custom" },
+            ],
+          }),
+        );
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "audio/mpeg" });
+      response.end(Buffer.from([0x49, 0x44, 0x33]));
+    });
+  });
+  await new Promise<void>((resolve) => pocketTts.listen(0, "127.0.0.1", resolve));
+  let originalConfig: unknown;
+
+  try {
+    const address = pocketTts.address();
+    if (!address || typeof address === "string") throw new Error("PocketTTS mock did not bind to a TCP port");
+
+    const originalConfigResponse = await request.get("/api/tts/config");
+    expect(originalConfigResponse.ok()).toBeTruthy();
+    originalConfig = await originalConfigResponse.json();
+
+    const configResponse = await request.put("/api/tts/config", {
+      data: {
+        enabled: true,
+        source: "pockettts",
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        model: "pocket-tts",
+        voice: "alba",
+        audioFormat: "mp3",
+      },
+    });
+    expect(configResponse.ok()).toBeTruthy();
+
+    const voicesResponse = await request.get("/api/tts/voices");
+    expect(voicesResponse.ok()).toBeTruthy();
+    expect(receivedPath).toBe("/v1/voices");
+    expect(await voicesResponse.json()).toEqual({
+      voices: ["alba", "AgentCobra.wav"],
+      voiceOptions: [
+        {
+          id: "alba",
+          name: "Alba",
+          description: null,
+          previewUrl: null,
+          category: "builtin",
+          labels: null,
+        },
+        {
+          id: "AgentCobra.wav",
+          name: "Agent Cobra",
+          description: null,
+          previewUrl: null,
+          category: "custom",
+          labels: null,
+        },
+      ],
+      fromProvider: true,
+      source: "pockettts",
+    });
+
+    const speechResponse = await request.post("/api/tts/speak", {
+      data: { text: "Hello from Marinara." },
+    });
+    expect(speechResponse.ok()).toBeTruthy();
+    expect(receivedPath).toBe("/v1/audio/speech");
+    expect(receivedContentType).toContain("application/json");
+    expect(JSON.parse(receivedBody)).toMatchObject({
+      model: "pocket-tts",
+      input: "Hello from Marinara.",
+      voice: "alba",
+      response_format: "mp3",
+      speed: 1,
+    });
+
+    const fallbackConfigResponse = await request.put("/api/tts/config", {
+      data: {
+        enabled: true,
+        source: "pockettts",
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        model: "pocket-tts",
+        voice: "",
+        audioFormat: "mp3",
+      },
+    });
+    expect(fallbackConfigResponse.ok()).toBeTruthy();
+
+    const fallbackSpeechResponse = await request.post("/api/tts/speak", {
+      data: { text: "Use the default PocketTTS voice." },
+    });
+    expect(fallbackSpeechResponse.ok()).toBeTruthy();
+    expect(JSON.parse(receivedBody)).toMatchObject({
+      input: "Use the default PocketTTS voice.",
+      voice: "alba",
+    });
+
+    await page.goto("/");
+    await page.locator('[data-tour="panel-connections"]').click();
+    const rightPanel = page.locator('[data-component="RightPanel"]');
+    await expect(rightPanel).toBeVisible();
+    const ttsLabel = rightPanel.getByText("Text to Speech", { exact: true });
+    const ttsCard = ttsLabel.locator("xpath=../../..");
+    await ttsCard.getByTitle("Expand").click();
+    const serverVoiceSelect = ttsCard.getByLabel("PocketTTS server voice");
+    await expect(serverVoiceSelect.locator('option[value="AgentCobra.wav"]')).toHaveText(
+      "Agent Cobra (AgentCobra.wav)",
+    );
+    await expect(ttsCard.getByText("Loaded 2 voices from PocketTTS server.", { exact: true })).toBeVisible();
+
+    await ttsCard.getByText("Only read dialogues", { exact: true }).click();
+    const dialoguePause = ttsCard.getByLabel("Pause between dialogues in seconds");
+    await expect(dialoguePause).toHaveAttribute("min", "1");
+    await expect(dialoguePause).toHaveAttribute("max", "60");
+    await expect(dialoguePause).toHaveAttribute("step", "1");
+    await expect(dialoguePause).toHaveValue("1");
+    await expect(ttsCard.getByText("Pause between dialogues: 1 second", { exact: true })).toBeVisible();
+
+    await dialoguePause.fill("60");
+    await expect(ttsCard.getByText("Pause between dialogues: 60 seconds", { exact: true })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const response = await request.get("/api/tts/config");
+        const config = (await response.json()) as { dialoguePauseMs?: number };
+        return config.dialoguePauseMs;
+      })
+      .toBe(60_000);
+  } finally {
+    try {
+      if (originalConfig !== undefined) await request.put("/api/tts/config", { data: originalConfig });
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        pocketTts.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
   }
 });
 
@@ -905,16 +3987,32 @@ test("home shell and primary topbar panels open without client errors", async ({
 
   const charactersButton = page.locator('[data-tour="panel-characters"]');
   await expect(charactersButton.locator("svg")).toHaveClass(/mari-topbar-accent-icon/);
+  const personasButton = page.locator('[data-tour="panel-personas"]');
+  await expect(personasButton.locator("svg")).toHaveClass(/lucide-venetian-mask/u);
+
+  const corePanelOrder = await page
+    .locator('[data-tour="panel-buttons"] > button[data-tour^="panel-"]')
+    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-tour")));
+  expect(corePanelOrder).toEqual([
+    "panel-bot-browser",
+    "panel-characters",
+    "panel-personas",
+    "panel-lorebooks",
+    "panel-presets",
+    "panel-connections",
+    "panel-agents",
+    "panel-settings",
+  ]);
 
   for (const selector of [
     '[data-tour="sidebar-toggle"]',
     '[data-tour="panel-bot-browser"]',
     '[data-tour="panel-characters"]',
+    '[data-tour="panel-personas"]',
     '[data-tour="panel-lorebooks"]',
     '[data-tour="panel-presets"]',
     '[data-tour="panel-connections"]',
     '[data-tour="panel-agents"]',
-    '[data-tour="panel-personas"]',
     '[data-tour="panel-settings"]',
   ]) {
     await page.locator(selector).click();
@@ -924,6 +4022,9 @@ test("home shell and primary topbar panels open without client errors", async ({
         /mari-panel-gradient--characters/,
       );
     }
+    if (selector === '[data-tour="panel-personas"]') {
+      await expect(page.locator('[data-component="RightPanelHeaderIcon"] svg')).toHaveClass(/lucide-venetian-mask/u);
+    }
   }
 
   const health = await page.request.get("/api/health");
@@ -931,7 +4032,415 @@ test("home shell and primary topbar panels open without client errors", async ({
   expect(errors).toEqual([]);
 });
 
-test("Card Browser labels and the Persona full library stay available across viewports", async ({ page }) => {
+test("Professor Mari introduces Browser, Characters, and Personas in topbar order", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const module = await import("/src/stores/ui.store.ts");
+    module.useUIStore.getState().setHasCompletedOnboarding(false);
+  });
+
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  await expect(page.getByRole("heading", { name: "Welcome to Marinara Engine!", exact: true })).toBeVisible();
+  await next.click();
+  await expect(page.locator("h3").filter({ hasText: /^Browser$/ })).toBeVisible();
+  await next.click();
+  await expect(page.locator("h3").filter({ hasText: /^Characters$/ })).toBeVisible();
+  await next.click();
+  await expect(page.locator("h3").filter({ hasText: /^Personas$/ })).toBeVisible();
+});
+
+test("settings search divider stays aligned with editor headers across text scales", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Desktop split-pane alignment regression.");
+
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const module = await import("/src/stores/ui.store.ts");
+    module.useUIStore.getState().openAgentDetail("__new__");
+  });
+  await expect(page.locator(".mari-editor-header")).toBeVisible();
+
+  await page.locator('[data-tour="panel-settings"]').click();
+  await expect(page.locator(".mari-settings-search-header")).toBeVisible();
+
+  for (const fontSize of [15, 17, 22]) {
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = `${size}px`;
+    }, fontSize);
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const topbar = document.querySelector<HTMLElement>('[data-component="TopBar"]');
+          const rightPanelHeader = document.querySelector<HTMLElement>(".mari-right-panel-header");
+          const editorHeader = document.querySelector<HTMLElement>(
+            ".mari-editor-header:not(.mari-settings-search-header)",
+          );
+          const settingsSearchHeader = document.querySelector<HTMLElement>(".mari-settings-search-header");
+          if (!topbar || !rightPanelHeader || !editorHeader || !settingsSearchHeader) return null;
+          return {
+            shellHeadersAligned:
+              Math.abs(topbar.getBoundingClientRect().bottom - rightPanelHeader.getBoundingClientRect().bottom) < 0.1,
+            contentHeadersAligned:
+              Math.abs(
+                editorHeader.getBoundingClientRect().bottom - settingsSearchHeader.getBoundingClientRect().bottom,
+              ) < 0.1,
+          };
+        }),
+      )
+      .toEqual({ shellHeadersAligned: true, contentHeadersAligned: true });
+  }
+});
+
+test("Backup & Export identifies the automatic backup location", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-tour="panel-settings"]').click();
+  await page.getByPlaceholder("Search settings").fill("automatic backups");
+  await page
+    .locator(".mari-settings-search-header button")
+    .filter({ hasText: "Automatic backups" })
+    .first()
+    .click();
+
+  const backupSection = page.locator("#settings-section-backup-export");
+  await expect(backupSection).toBeVisible();
+  await expect(backupSection).toContainText("DATA_DIR/backups/marinara-automatic-backup.zip");
+  await expect(backupSection).toContainText("Docker defaults to /app/data");
+  await expect(backupSection).toContainText("On Android, app storage is usually inaccessible");
+});
+
+test("custom generation parameters become reusable chat controls", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Reusable parameter authoring is covered on desktop.");
+
+  let storedDefinitions = "[]";
+  await page.route("**/api/app-settings/custom-generation-parameters", async (route) => {
+    const request = route.request();
+    if (request.method() === "PUT") {
+      const body = request.postDataJSON() as { value?: unknown };
+      storedDefinitions = typeof body.value === "string" ? body.value : "[]";
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        key: "custom-generation-parameters",
+        value: storedDefinitions,
+      }),
+    });
+  });
+
+  const response = await page.request.post("/api/chats", {
+    data: {
+      name: "Managed Parameter Smoke",
+      mode: "roleplay",
+      characterIds: [],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const chat = (await response.json()) as { id: string };
+
+  try {
+    await page.goto("/");
+    await page.locator('[data-tour="panel-settings"]').click();
+    await page.getByPlaceholder("Search settings").fill("custom generation parameters");
+    await page
+      .locator(".mari-settings-search-header button")
+      .filter({ hasText: "Custom generation parameters" })
+      .first()
+      .click();
+
+    const parameterSettings = page.locator("#settings-control-custom-generation-parameters");
+    await expect(parameterSettings).toBeVisible();
+    const parametersSection = page.locator("#settings-section-parameters");
+    const parametersHelp = parametersSection.getByRole("button", { name: "Show help" });
+    await parametersHelp.click();
+    await expect(
+      page.getByText(
+        "Create reusable numeric provider parameters here. Once added, they become available in Chat Settings and connection defaults.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await parametersHelp.click();
+
+    await parameterSettings.getByRole("button", { name: "Add parameter" }).click();
+    await parameterSettings.getByLabel("Name").fill("Min P");
+    await parameterSettings.getByLabel("Value", { exact: true }).fill("min_p");
+    await parameterSettings.getByLabel("Minimum value").fill("0,1");
+    await parameterSettings.getByLabel("Maximum value").fill("1");
+    await parameterSettings.getByLabel("Tooltip (optional)").fill("Filters low-probability tokens.");
+    await parameterSettings.getByRole("button", { name: "Save parameter" }).click();
+
+    await expect(parameterSettings.getByText("min_p", { exact: true })).toBeVisible();
+    const editParameterButton = parameterSettings.getByRole("button", { name: "Edit Min P" });
+    const deleteParameterButton = parameterSettings.getByRole("button", { name: "Delete Min P" });
+    const [editParameterIconBox, deleteParameterIconBox] = await Promise.all([
+      editParameterButton.locator("svg").boundingBox(),
+      deleteParameterButton.locator("svg").boundingBox(),
+    ]);
+    expect(editParameterIconBox).not.toBeNull();
+    expect(deleteParameterIconBox).not.toBeNull();
+    expect(editParameterIconBox!.width).toBeGreaterThanOrEqual(16);
+    expect(editParameterIconBox!.height).toBeGreaterThanOrEqual(16);
+    expect(deleteParameterIconBox!.width).toBeGreaterThanOrEqual(16);
+    expect(deleteParameterIconBox!.height).toBeGreaterThanOrEqual(16);
+
+    const savedDefinitions = JSON.parse(storedDefinitions) as Array<{
+      name: string;
+      requestKey: string;
+      min: number;
+      max: number;
+    }>;
+    expect(savedDefinitions).toMatchObject([{ name: "Min P", requestKey: "min_p", min: 0.1, max: 1 }]);
+
+    await page.evaluate((chatId) => {
+      localStorage.setItem("marinara-active-chat-id", chatId);
+    }, chat.id);
+    await page.reload();
+
+    await page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true }).click();
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    await drawer.getByText("Advanced Parameters", { exact: true }).click();
+    await expect(drawer.locator('textarea[placeholder="<thinking>"]')).toHaveAttribute("placeholder", "<thinking>");
+    await expect(drawer.getByText("Min P", { exact: true })).toBeVisible();
+    const minPInput = drawer.getByRole("textbox", { name: "Min P", exact: true });
+    const [frequencyInputBox, presenceInputBox, minPInputBox] = await Promise.all([
+      drawer.getByRole("textbox", { name: "Frequency", exact: true }).boundingBox(),
+      drawer.getByRole("textbox", { name: "Presence", exact: true }).boundingBox(),
+      minPInput.boundingBox(),
+    ]);
+    expect(frequencyInputBox).not.toBeNull();
+    expect(presenceInputBox).not.toBeNull();
+    expect(minPInputBox).not.toBeNull();
+    expect(minPInputBox!.y).toBeGreaterThan(frequencyInputBox!.y + frequencyInputBox!.height);
+    expect(minPInputBox!.y).toBeGreaterThan(presenceInputBox!.y + presenceInputBox!.height);
+
+    await minPInput.fill("0,35");
+    await minPInput.blur();
+    const minPSendToggle = drawer.getByRole("checkbox", { name: "Send Min P parameter" });
+    const minPSendToggleId = await minPSendToggle.getAttribute("id");
+    expect(minPSendToggleId).toBeTruthy();
+    await drawer.locator(`label[for="${minPSendToggleId}"]`).click();
+    await expect(minPSendToggle).toBeChecked();
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
+});
+
+test("UI language selection loads locale files and persists across reloads", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = collectUnexpectedErrors(page);
+  const languageSelect = page.locator("#settings-control-language select");
+
+  // UI settings are normally synchronized through a single server record. Keep
+  // this preference test browser-local so parallel desktop/mobile projects do
+  // not overwrite each other's selected language.
+  await page.route("**/api/app-settings/ui", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { value: null } });
+      return;
+    }
+    const body = route.request().postDataJSON() as { value?: unknown } | null;
+    await route.fulfill({ json: { value: typeof body?.value === "string" ? body.value : "" } });
+  });
+
+  const openGeneralSettings = async () => {
+    const persistedPanelOpen = await page.evaluate(() => {
+      const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+        state?: { rightPanelOpen?: unknown };
+      };
+      return persisted.state?.rightPanelOpen === true;
+    });
+    if (!(await languageSelect.isVisible()) && !persistedPanelOpen) {
+      await page.locator('[data-tour="panel-settings"]').click();
+    }
+    await expect(languageSelect).toBeVisible({ timeout: 30_000 });
+  };
+
+  await page.goto("/");
+  await openGeneralSettings();
+  for (const locale of ["en", "ar", "de", "es", "fr", "hi", "ja", "ko", "pl", "pt-BR", "ru", "zh-Hans"]) {
+    await expect(languageSelect.locator(`option[value="${locale}"]`)).toHaveCount(1);
+  }
+
+  await languageSelect.selectOption("pl");
+  await expect(page.getByText("Działanie aplikacji", { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder("Szukaj w ustawieniach")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Ogólne" })).toBeVisible();
+  await expect(page.getByText("Potwierdzaj przed usunięciem", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-tour="panel-settings"]')).toHaveAttribute("title", "Ustawienia");
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("pl");
+  await expect.poll(() => page.evaluate(() => document.documentElement.dir)).toBe("ltr");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+          state?: { language?: unknown };
+        };
+        return persisted.state?.language;
+      }),
+    )
+    .toBe("pl");
+
+  await page.reload();
+  await openGeneralSettings();
+  await expect(languageSelect).toHaveValue("pl");
+  await expect(page.getByText("Działanie aplikacji", { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder("Szukaj w ustawieniach")).toBeVisible();
+  await expect(page.getByText("Potwierdzaj przed usunięciem", { exact: true })).toBeVisible();
+
+  const translatedApplicationTitles = [
+    { locale: "ar", direction: "rtl", title: "سلوك التطبيق" },
+    { locale: "de", direction: "ltr", title: "App-Verhalten" },
+    { locale: "es", direction: "ltr", title: "Comportamiento de la aplicación" },
+    { locale: "fr", direction: "ltr", title: "Comportement de l’application" },
+    { locale: "hi", direction: "ltr", title: "ऐप का व्यवहार" },
+    { locale: "ja", direction: "ltr", title: "アプリの動作" },
+    { locale: "ko", direction: "ltr", title: "앱 동작" },
+    { locale: "pt-BR", direction: "ltr", title: "Comportamento do aplicativo" },
+    { locale: "ru", direction: "ltr", title: "Поведение приложения" },
+    { locale: "zh-Hans", direction: "ltr", title: "应用行为" },
+  ] as const;
+
+  for (const translation of translatedApplicationTitles) {
+    await languageSelect.selectOption(translation.locale);
+    await expect(page.getByText(translation.title, { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe(translation.locale);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dir)).toBe(translation.direction);
+  }
+
+  await languageSelect.selectOption("ko");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { translate } = (await import("/src/localization/i18n.ts")) as {
+          translate: (key: string, options?: Record<string, unknown>) => string;
+        };
+        return {
+          repositoryImport: translate("ui.agents.customagentrepositoriesmodal.repositoryAgentsWillBeImported", {
+            warning: "주의:",
+            count: 3,
+          }),
+          catalogSummary: translate("ui.agents.agentcatalogview.catalogSummary", {
+            availableCount: 7,
+            installedCount: 3,
+          }),
+          importSelection: translate("ui.modals.stbulkimportmodal.selectedItems", { count: 3 }),
+          importWarnings: translate("ui.modals.stbulkimportmodal.importWarnings", { count: 1 }),
+          spriteConnection: translate("ui.ui.spritegenerationmodal.noVideoGenerationConnectionsFound"),
+        };
+      }),
+    )
+    .toEqual({
+      repositoryImport: "주의: 에이전트 3개를 가져옵니다.",
+      catalogSummary: "7개 사용 가능 • 3개 설치됨",
+      importSelection: "3개 선택됨",
+      importWarnings: "경고 1개",
+      spriteConnection: '동영상 생성 연결이 없습니다. 설정 → 연결에서 "동영상 생성" 제공자 유형으로 추가하세요.',
+    });
+
+  // Community locales are intentionally partial. A newly extracted English
+  // key must render in English when the selected locale has not translated it.
+  await languageSelect.selectOption("es");
+  await expect(page.getByPlaceholder("Search settings")).toBeVisible();
+  await expect(page.getByText("Confirm before deleting", { exact: true })).toBeVisible();
+
+  await languageSelect.selectOption("en");
+  await expect(page.getByText("App Behavior", { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.dir)).toBe("ltr");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { translate } = (await import("/src/localization/i18n.ts")) as {
+          translate: (key: string, options?: Record<string, unknown>) => string;
+        };
+        return {
+          onePreset: translate("ui.modals.stbulkimportmodal.importedPresets", { count: 1 }),
+          severalPresets: translate("ui.modals.stbulkimportmodal.importedPresets", { count: 3 }),
+          oneWarning: translate("ui.modals.stbulkimportmodal.importWarnings", { count: 1 }),
+          severalWarnings: translate("ui.modals.stbulkimportmodal.importWarnings", { count: 3 }),
+        };
+      }),
+    )
+    .toEqual({
+      onePreset: "1 preset",
+      severalPresets: "3 presets",
+      oneWarning: "1 warning",
+      severalWarnings: "3 warnings",
+    });
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+          state?: { language?: unknown };
+        };
+        return persisted.state?.language;
+      }),
+    )
+    .toBe("en");
+
+  await page.addInitScript(() => {
+    const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+      state?: { language?: unknown };
+    };
+    persisted.state = { ...(persisted.state ?? {}), language: "not-a-real-locale" };
+    localStorage.setItem("marinara-engine-ui", JSON.stringify(persisted));
+  });
+  await page.reload();
+  await openGeneralSettings();
+  await expect(languageSelect).toHaveValue("en");
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("en");
+  expect(errors).toEqual([]);
+});
+
+test("incomplete synced settings preserve disabled Game text effects and repair the server blob", async ({ page }) => {
+  let rewrittenValue: string | null = null;
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "marinara-engine-ui",
+      JSON.stringify({
+        state: { gameTextEffectsEnabled: false },
+        version: 82,
+      }),
+    );
+    localStorage.setItem("marinara-engine-ui-updated-at", "100");
+  });
+  await page.route("**/api/app-settings/ui", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        json: {
+          value: JSON.stringify({
+            theme: "dark",
+            __updatedAt: 200,
+          }),
+        },
+      });
+      return;
+    }
+    const body = route.request().postDataJSON() as { value?: unknown } | null;
+    rewrittenValue = typeof body?.value === "string" ? body.value : null;
+    await route.fulfill({ json: { value: rewrittenValue } });
+  });
+
+  await page.goto("/");
+  await expect.poll(() => rewrittenValue).not.toBeNull();
+  const rewritten = JSON.parse(rewrittenValue!) as {
+    gameTextEffectsEnabled?: unknown;
+    __updatedAt?: unknown;
+  };
+  expect(rewritten.gameTextEffectsEnabled).toBe(false);
+  expect(typeof rewritten.__updatedAt).toBe("number");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+          state?: { gameTextEffectsEnabled?: unknown };
+        };
+        return persisted.state?.gameTextEffectsEnabled;
+      }),
+    )
+    .toBe(false);
+});
+
+test("Browser labels and the Persona full library stay available across viewports", async ({ page }) => {
   const errors = collectUnexpectedErrors(page);
   await page.route("**/api/bot-browser/chub/search?*", async (route) => {
     await route.fulfill({
@@ -942,7 +4451,8 @@ test("Card Browser labels and the Persona full library stay available across vie
   await page.goto("/");
 
   await page.locator('[data-tour="panel-bot-browser"]').click();
-  await expect(page.getByText("Card Browser", { exact: true })).toBeVisible();
+  await expect(page.getByText("Browser", { exact: true })).toBeVisible();
+  await expect(page.getByText("Card Browser", { exact: true })).toHaveCount(0);
   const downloadCards = page.getByRole("button", { name: "Download Cards" });
   await expect(downloadCards).toBeVisible();
   await downloadCards.click();
@@ -1044,6 +4554,46 @@ test("downloadable agent catalog is usable on desktop and mobile", async ({ page
   await page.route("**/api/agents", async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
+  await page.route("**/api/custom-agent-repositories", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ enabled: true, repositories: [] }),
+    });
+  });
+  await page.route("**/api/custom-agent-repositories/preview", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        repository: {
+          id: "0123456789abcdef",
+          url: "https://github.com/example/community-agents",
+          owner: "example",
+          name: "community-agents",
+        },
+        digest: "a".repeat(64),
+        changes: [
+          {
+            agentId: "continuity-helper",
+            name: "Continuity Helper",
+            status: "new",
+            changedFields: [],
+            definition: {
+              id: "continuity-helper",
+              name: "Continuity Helper",
+              description: "Checks recent turns for contradictions.",
+              phase: "post_processing",
+              enabledByDefault: false,
+              category: "writer",
+              defaultTools: ["search_messages"],
+              defaultPromptTemplate: "Check {{messages}} for continuity errors.",
+            },
+          },
+        ],
+      }),
+    });
+  });
   await page.goto("/");
   await page.locator('[data-tour="panel-characters"]').click();
   await page.getByRole("button", { name: "Open Full Library" }).click();
@@ -1094,6 +4644,151 @@ test("downloadable agent catalog is usable on desktop and mobile", async ({ page
     "https://github.com/Pasta-Devs/Marinara-Agents#uno",
   );
   await expect(catalogView.getByRole("button", { name: "Install", exact: true })).toBeVisible();
+  await catalogView.getByRole("button", { name: "Custom Sources" }).click();
+  const customSources = page.getByRole("dialog", { name: "Custom Agent Repositories" });
+  await expect(customSources.getByText(/not affiliated with or vetted by PastaDevs/u)).toBeVisible();
+  await customSources.getByLabel("GitHub agent repository URL").fill("https://github.com/example/community-agents");
+  await customSources.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(customSources.getByRole("heading", { name: "example/community-agents" })).toBeVisible();
+  await expect(customSources.getByText("Continuity Helper", { exact: true })).toBeVisible();
+  await customSources.getByRole("button", { name: "Add Repository" }).click();
+  const trustConfirmation = page.getByRole("dialog", { name: "Add this custom repository?" });
+  await expect(trustConfirmation.getByText(/Custom agents can run tools/u)).toBeVisible();
+  await trustConfirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(customSources).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Agent updates require consent and remain available after No", async ({ page }, testInfo) => {
+  const errors = collectUnexpectedErrors(page);
+  const installedManifest = {
+    schemaVersion: 1,
+    id: "prose-guardian",
+    name: "Prose Guardian",
+    version: "1.0.0",
+    description: "Keeps generated prose focused and consistent.",
+    engine: { min: "2.3.0", maxExclusive: "3.0.0" },
+    kind: ["agent"],
+    entrypoints: { agents: "agents.json" },
+    files: [],
+    permissions: ["agent-runtime", "chat-read", "prompt-context", "ui"],
+    restartRequired: false,
+  };
+  const catalogManifest = { ...installedManifest, version: "1.1.0" };
+  let declined = false;
+  let declineRequests = 0;
+
+  await page.route("**/api/capability-packages/updates/pending", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(
+        declined
+          ? []
+          : [
+              {
+                id: "prose-guardian",
+                name: "Prose Guardian",
+                installedVersion: "1.0.0",
+                version: "1.1.0",
+                restartRequired: false,
+              },
+            ],
+      ),
+    });
+  });
+  await page.route("**/api/capability-packages/prose-guardian/updates/1.1.0/decline", async (route) => {
+    declineRequests += 1;
+    declined = true;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ declined: true }),
+    });
+  });
+  await page.route("**/api/capability-packages/catalog", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: "2026-07-23T00:00:00.000Z",
+        packages: [
+          {
+            category: "writer",
+            manifest: catalogManifest,
+            artifact: {
+              url: "https://example.com/prose-guardian-1.1.0.zip",
+              sha256: "a".repeat(64),
+              bytes: 2048,
+            },
+            documentationUrl: "https://github.com/Pasta-Devs/Marinara-Agents#prose-guardian",
+          },
+        ],
+      }),
+    });
+  });
+  await page.route("**/api/capability-packages/installed", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          id: "prose-guardian",
+          version: "1.0.0",
+          manifest: installedManifest,
+          installedAt: "2026-07-22T00:00:00.000Z",
+          status: "active",
+          error: null,
+          readiness: "ready",
+          readinessError: null,
+          legacy: false,
+        },
+      ]),
+    });
+  });
+  await page.route("**/api/capability-packages/agents", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+  await page.route("**/api/agents", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+
+  await page.goto("/");
+
+  const updateDialog = page.getByRole("dialog", { name: "Agent Prose Guardian has been updated" });
+  await expect(updateDialog).toBeVisible();
+  await expect(updateDialog.getByText(/Version 1\.1\.0 is available/u)).toBeVisible();
+  await expect(updateDialog.getByText(/update it later in Download Agents/u)).toBeVisible();
+  await expect(updateDialog.getByRole("button", { name: "Yes", exact: true })).toBeVisible();
+  await expect(updateDialog.getByRole("button", { name: "No", exact: true })).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await updateDialog.boundingBox();
+      const viewport = page.viewportSize();
+      return Boolean(
+        box &&
+        viewport &&
+        box.x >= 0 &&
+        box.y >= 0 &&
+        box.x + box.width <= viewport.width &&
+        box.y + box.height <= viewport.height,
+      );
+    })
+    .toBe(true);
+
+  await updateDialog.getByRole("button", { name: "No", exact: true }).click();
+  await expect.poll(() => declineRequests).toBe(1);
+  await expect(updateDialog).toBeHidden();
+
+  await page.locator('[data-tour="panel-agents"]').click();
+  await page.getByLabel("Agents").getByRole("button", { name: "Download Agents", exact: true }).click();
+  const catalogView = page.locator('[data-component="AgentCatalogView"]');
+  await expect(catalogView.getByRole("heading", { name: "Download Agents" })).toBeVisible();
+  if (testInfo.project.name.includes("mobile")) {
+    await catalogView.getByRole("button", { name: /Prose Guardian/u }).click();
+  }
+  await expect(catalogView.getByRole("button", { name: "Update", exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -1748,9 +5443,15 @@ test("Conversation feature packages expose commands and settings without per-cha
     await page.goto("/");
     await page.getByRole("button", { name: "Chat Settings" }).click();
     let drawer = page.locator(".mari-chat-settings-drawer");
-    let agentsSection = drawer.locator('[role="button"][aria-expanded]').filter({ hasText: /^Agents$/ });
-    await expect(agentsSection).toHaveCount(1);
-    await agentsSection.click();
+    const openAgentsSection = async () => {
+      const agentsSection = drawer.locator('[role="button"][aria-expanded]').filter({ hasText: /^Agents$/ });
+      await expect(agentsSection).toHaveCount(1);
+      if ((await agentsSection.getAttribute("aria-expanded")) !== "true") {
+        await agentsSection.click();
+      }
+      await expect(agentsSection).toHaveAttribute("aria-expanded", "true");
+    };
+    await openAgentsSection();
     await expect(drawer.getByText("Commands", { exact: true })).toBeVisible();
     await expect(drawer.getByText("Schedule Updates", { exact: true })).toBeVisible();
     await expect(drawer.getByText("Memories", { exact: true })).toBeVisible();
@@ -1765,13 +5466,9 @@ test("Conversation feature packages expose commands and settings without per-cha
     await page.reload();
     await page.getByRole("button", { name: "Chat Settings" }).click();
     drawer = page.locator(".mari-chat-settings-drawer");
-    agentsSection = drawer.locator('[role="button"][aria-expanded]').filter({ hasText: /^Agents$/ });
-    await expect(agentsSection).toHaveCount(1);
-    await agentsSection.click();
+    await openAgentsSection();
     await expect(
-      drawer.locator(
-        '[data-capability-client-state="loading"][data-capability-package-id="conversation-calls"]',
-      ),
+      drawer.locator('[data-capability-client-state="loading"][data-capability-package-id="conversation-calls"]'),
     ).toBeVisible();
     releaseInitialClientLoad.resolve();
     const clientLoadFailure = drawer.getByRole("alert").filter({ hasText: "Conversation Calls didn't load" });
@@ -1793,6 +5490,19 @@ test("Conversation feature packages expose commands and settings without per-cha
     await expect(drawer.getByText("UNO", { exact: true })).toBeVisible();
     await expect(drawer.getByText("Illustrator Settings", { exact: true })).toBeVisible();
     await expect(drawer.getByText("Conversation Calls", { exact: true })).toBeVisible();
+    const callsCapability = drawer.locator("marinara-capability-conversation-calls");
+    await expect(callsCapability).toHaveAttribute("lang", "en");
+    await expect(callsCapability).toHaveAttribute("dir", "ltr");
+    await expect
+      .poll(() =>
+        callsCapability.evaluate((element) => {
+          const capability = element as HTMLElement & {
+            capabilityProps?: { localization?: { locale?: unknown; direction?: unknown } };
+          };
+          return capability.capabilityProps?.localization ?? null;
+        }),
+      )
+      .toEqual({ locale: "en", direction: "ltr" });
     await expect(drawer.getByText("Call Audio Pipeline", { exact: true })).toHaveCount(0);
     await expect(drawer.getByText("Enable Agents", { exact: true })).toHaveCount(0);
     await expect(drawer.getByText("Agent Suite", { exact: true })).toHaveCount(0);
@@ -1913,6 +5623,10 @@ test("Conversation setup commands follow the installed agent library", async ({ 
     await nextButton.click();
     await nextButton.click();
     await expect(page.getByRole("heading", { name: "Automation", exact: true })).toBeVisible();
+    const commandsToggle = page.getByRole("button", { name: /^Commands\b/u });
+    await expect(commandsToggle).toBeVisible();
+    await commandsToggle.click();
+    await expect(page.getByText("Schedule Updates", { exact: true })).toBeVisible();
   };
 
   try {
@@ -2067,10 +5781,9 @@ test("Game setup only shows features owned by installed agents", async ({ page, 
       "Imported Tower Run",
     );
     await expect(
-      initialDialog.getByText(
-        "tower-run.marinara-game-setup.json loaded. Review the steps, then start the new game.",
-        { exact: true },
-      ),
+      initialDialog.getByText("tower-run.marinara-game-setup.json loaded. Review the steps, then start the new game.", {
+        exact: true,
+      }),
     ).toBeVisible();
 
     const temperatureField = initialDialog.locator('input[inputmode="decimal"]').first();
@@ -2111,6 +5824,7 @@ test("Game setup only shows features owned by installed agents", async ({ page, 
     await expect(dialog.getByText("Hierarchical world map", { exact: true })).toHaveCount(0);
     await dialog.getByRole("button", { name: "Next", exact: true }).click();
     await expect(dialog.getByRole("heading", { name: "Features", exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: /^Enable Agents\b/u }).click();
     await expect(dialog.getByText("Music DJ", { exact: true })).toBeVisible();
     await expect(dialog.getByText("Lorebook Keeper", { exact: true })).toBeVisible();
     await expect(dialog.getByText("Illustrator", { exact: true })).toBeVisible();
@@ -2120,10 +5834,145 @@ test("Game setup only shows features owned by installed agents", async ({ page, 
     installedAgentIds.add("hierarchical-maps");
     await page.reload();
     dialog = await openLorebooksStep();
+    await dialog.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(dialog.getByRole("heading", { name: "Features", exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: /^Enable Agents\b/u }).click();
     await expect(dialog.getByText("Hierarchical world map", { exact: true })).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await request.delete(`/api/chats/${chat.id}`, { timeout: 10_000 });
+  }
+});
+
+test("Conversation Chat Settings can attach and retain custom agents", async ({ page, request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Conversation custom-agent settings are covered on desktop.");
+
+  const suffix = Date.now().toString(36);
+  const agentName = `Conversation Custom Agent ${suffix}`;
+  let agentId: string | null = null;
+  let chatId: string | null = null;
+
+  try {
+    const agentResponse = await request.post("/api/agents", {
+      data: {
+        type: `conversation-custom-agent-${suffix}`,
+        name: agentName,
+        description: "Conversation custom-agent regression fixture.",
+        phase: "post_processing",
+        connectionId: null,
+        promptTemplate: "Return the original text.",
+        settings: {},
+      },
+    });
+    expect(agentResponse.ok()).toBeTruthy();
+    const agent = (await agentResponse.json()) as { id: string; type: string };
+    agentId = agent.id;
+
+    const chatResponse = await request.post("/api/chats", {
+      data: { name: `Conversation Custom Agent Smoke ${suffix}`, mode: "conversation", characterIds: [] },
+    });
+    expect(chatResponse.ok()).toBeTruthy();
+    const chat = (await chatResponse.json()) as { id: string };
+    chatId = chat.id;
+
+    const readAgentState = async () => {
+      const response = await request.get(`/api/chats/${chat.id}`);
+      if (!response.ok()) return null;
+      const current = (await response.json()) as { metadata?: unknown };
+      const metadata =
+        typeof current.metadata === "string"
+          ? (JSON.parse(current.metadata) as Record<string, unknown>)
+          : ((current.metadata ?? {}) as Record<string, unknown>);
+      return {
+        enabled: metadata.enableAgents === true,
+        active: Array.isArray(metadata.activeAgentIds) && metadata.activeAgentIds.includes(agent.type),
+      };
+    };
+    const openAgentsSection = async (drawer: Locator) => {
+      const section = drawer.locator('[role="button"][aria-expanded]').filter({ hasText: /^Agents/ });
+      if ((await section.getAttribute("aria-expanded")) !== "true") {
+        await section.click();
+      }
+      await expect(section).toHaveAttribute("aria-expanded", "true");
+    };
+
+    await page.goto("/");
+    await page.evaluate((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+    await page.reload();
+    await page.getByRole("button", { name: "Chat Settings" }).click();
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    await openAgentsSection(drawer);
+    await expect(drawer.getByText("Custom Agents", { exact: true })).toBeVisible();
+    await drawer.getByRole("button", { name: /Custom Agents/ }).click();
+    await drawer.getByRole("button").filter({ hasText: agentName }).click();
+    const addDialog = page.getByRole("dialog");
+    await expect(addDialog.getByRole("heading", { name: `Add ${agentName}` })).toBeVisible();
+    await addDialog.getByRole("button", { name: "Add", exact: true }).click();
+    await expect.poll(readAgentState).toEqual({ enabled: true, active: true });
+
+    await page.reload();
+    await page.getByRole("button", { name: "Chat Settings" }).click();
+    const reloadedDrawer = page.locator(".mari-chat-settings-drawer");
+    await openAgentsSection(reloadedDrawer);
+    await expect(reloadedDrawer.getByText(agentName, { exact: true }).first()).toBeVisible();
+    const customAgentSection = reloadedDrawer.getByRole("button", { name: "Collapse Custom Agents" });
+    await expect(customAgentSection).toHaveAttribute("aria-expanded", "true");
+    await customAgentSection.click();
+    await expect(reloadedDrawer.getByRole("button", { name: "Expand Custom Agents" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(reloadedDrawer.getByText(agentName, { exact: true })).toHaveCount(0);
+    await expect.poll(readAgentState).toEqual({ enabled: true, active: true });
+  } finally {
+    if (chatId) await request.delete(`/api/chats/${chatId}`);
+    if (agentId) await request.delete(`/api/agents/${agentId}`);
+  }
+});
+
+test("mobile Roleplay code formatting stays inside the message width", async ({ page, request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("mobile"), "Mobile markdown containment regression.");
+
+  const longCode = "unbroken_mobile_code_".repeat(20);
+  let chatId: string | null = null;
+
+  try {
+    const chatResponse = await request.post("/api/chats", {
+      data: { name: "Mobile Markdown Containment Smoke", mode: "roleplay", characterIds: [] },
+    });
+    expect(chatResponse.ok()).toBeTruthy();
+    const chat = (await chatResponse.json()) as { id: string };
+    chatId = chat.id;
+
+    const messageResponse = await request.post(`/api/chats/${chat.id}/messages`, {
+      data: {
+        role: "assistant",
+        content: `Inline \`${longCode}\`\n\n\`\`\`text\n${longCode}\n\`\`\``,
+      },
+    });
+    expect(messageResponse.ok()).toBeTruthy();
+    const message = (await messageResponse.json()) as { id: string };
+
+    await page.addInitScript((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+    await page.goto("/");
+    const content = page.locator(`[data-message-id="${message.id}"] .mari-message-content`).first();
+    await expect(content.locator(".mari-md-inline-code")).toBeVisible();
+    await expect(content.locator(".mari-md-codeblock")).toBeVisible();
+    const bounds = await content.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        clientWidth: element.clientWidth,
+        left: rect.left,
+        right: rect.right,
+        scrollWidth: element.scrollWidth,
+        viewportWidth: document.documentElement.clientWidth,
+      };
+    });
+    expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth + 1);
+    expect(bounds.left).toBeGreaterThanOrEqual(-1);
+    expect(bounds.right).toBeLessThanOrEqual(bounds.viewportWidth + 1);
+  } finally {
+    if (chatId) await request.delete(`/api/chats/${chatId}`);
   }
 });
 
@@ -2232,6 +6081,170 @@ test("Roleplay and Game chat settings link empty agent libraries to Download Age
     expect(errors).toEqual([]);
   } finally {
     await Promise.all(chats.map((chat) => request.delete(`/api/chats/${chat.id}`, { timeout: 10_000 })));
+  }
+});
+
+test("Illustrator owns conditional media subsections and agent removal stays away from collapse", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Illustrator agent card hierarchy is covered on desktop.");
+  test.setTimeout(90_000);
+
+  const errors = collectUnexpectedErrors(page);
+  const chatResponse = await request.post("/api/chats", {
+    data: { name: "Roleplay Illustrator Agent Card Smoke", mode: "roleplay", characterIds: [] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+  const gameChatResponse = await request.post("/api/chats", {
+    data: { name: "Game Illustrator Subsections Smoke", mode: "game", characterIds: [] },
+  });
+  expect(gameChatResponse.ok()).toBeTruthy();
+  const gameChat = (await gameChatResponse.json()) as { id: string };
+  const gameMetadataResponse = await request.patch(`/api/chats/${gameChat.id}/metadata`, {
+    data: {
+      gameId: "illustrator-subsections-smoke-game",
+      gameSessionStatus: "active",
+      gameSessionNumber: 1,
+      gameIntroPresented: true,
+      enableAgents: true,
+      activeAgentIds: ["illustrator"],
+      gameSceneVideosEnabled: false,
+      gameStoryboardsEnabled: false,
+    },
+  });
+  expect(gameMetadataResponse.ok()).toBeTruthy();
+  const gameMessageResponse = await request.post(`/api/chats/${gameChat.id}/messages`, {
+    data: { role: "assistant", content: "The Illustrator subsection smoke campaign begins." },
+  });
+  expect(gameMessageResponse.ok()).toBeTruthy();
+  const illustratorManifest = {
+    id: "illustrator",
+    name: "Illustrator",
+    description: "Generates visual scene prompts and images.",
+    author: "Pasta Devs",
+    phase: "post_processing",
+    execution: "feature",
+    enabledByDefault: false,
+    category: "misc",
+    modeAllowlist: ["roleplay", "game"],
+    defaultPromptTemplate: "Return a scene image prompt.",
+  };
+
+  await page.route("**/api/capability-packages/agents", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([illustratorManifest]),
+    });
+  });
+  await page.route("**/api/capability-packages/installed", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+  await page.route("**/api/agents", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+  await page.route("**/api/lorebooks/scan/**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ entries: [], budgetSkippedEntries: [], totalTokens: 0, totalEntries: 0 }),
+    });
+  });
+  await page.route("**/api/backgrounds/file/Black.jpg", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "image/gif",
+      body: Buffer.from(TRANSPARENT_GIF_BASE64, "base64"),
+    });
+  });
+
+  const openAgentsSection = async () => {
+    await page.getByRole("button", { name: "Chat Settings" }).click();
+    const drawer = page.locator(".mari-chat-settings-drawer");
+    const section = drawer.locator('[role="button"][aria-expanded]').filter({ hasText: /^Agents/ });
+    if ((await section.getAttribute("aria-expanded")) !== "true") await section.click();
+    await expect(section).toHaveAttribute("aria-expanded", "true");
+    return drawer;
+  };
+
+  try {
+    await page.addInitScript((chatId) => {
+      if (sessionStorage.getItem("illustrator-subsections-chat-seeded")) return;
+      localStorage.setItem("marinara-active-chat-id", chatId);
+      sessionStorage.setItem("illustrator-subsections-chat-seeded", "true");
+    }, chat.id);
+    await page.goto("/");
+    let drawer = await openAgentsSection();
+    await expect(drawer.getByText("Scene Videos", { exact: true })).toHaveCount(0);
+
+    const metadataResponse = await request.patch(`/api/chats/${chat.id}/metadata`, {
+      data: { enableAgents: true, activeAgentIds: ["illustrator"] },
+    });
+    expect(metadataResponse.ok()).toBeTruthy();
+    await page.reload();
+    drawer = await openAgentsSection();
+
+    const illustratorCard = drawer.locator(`#chat-settings-agent-menu-${chat.id}-illustrator`);
+    await expect(illustratorCard).toBeVisible();
+    const sceneVideosSubsection = illustratorCard.locator('[data-agent-settings-subsection="scene-videos"]');
+    await expect(sceneVideosSubsection).toBeVisible();
+    await expect(sceneVideosSubsection.getByRole("heading", { name: "Scene Videos" })).toBeVisible();
+    await expect(sceneVideosSubsection.locator("[data-agent-settings-subsection-header] > svg")).toHaveCount(0);
+
+    const collapseButton = illustratorCard.getByRole("button", { name: "Collapse Illustrator" });
+    const cardToggle = illustratorCard.locator("button[aria-controls][aria-expanded]");
+    const removeButton = illustratorCard.getByRole("button", { name: "Remove Illustrator from chat" });
+    const assertRemoveAtBottomRight = async () => {
+      const [cardBox, collapseBox, removeBox] = await Promise.all([
+        illustratorCard.boundingBox(),
+        cardToggle.boundingBox(),
+        removeButton.boundingBox(),
+      ]);
+      expect(cardBox).not.toBeNull();
+      expect(collapseBox).not.toBeNull();
+      expect(removeBox).not.toBeNull();
+      expect(removeBox!.y).toBeGreaterThanOrEqual(collapseBox!.y + collapseBox!.height);
+      expect(Math.abs(cardBox!.x + cardBox!.width - 12 - (removeBox!.x + removeBox!.width))).toBeLessThanOrEqual(2);
+      expect(Math.abs(cardBox!.y + cardBox!.height - 12 - (removeBox!.y + removeBox!.height))).toBeLessThanOrEqual(2);
+    };
+    await assertRemoveAtBottomRight();
+    await collapseButton.click();
+    const expandButton = illustratorCard.getByRole("button", { name: "Expand Illustrator" });
+    await expect(expandButton).toHaveAttribute("aria-expanded", "false");
+    await expect(removeButton).toHaveCount(0);
+
+    await page.evaluate((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), gameChat.id);
+    await page.reload();
+    drawer = await openAgentsSection();
+
+    const gameIllustratorCard = drawer.locator(`#chat-settings-agent-menu-${gameChat.id}-illustrator`);
+    const featureToggles = gameIllustratorCard.locator('[data-agent-settings-feature-toggles="illustrator"]');
+    const sceneVideosToggle = featureToggles.getByRole("checkbox", { name: /Enable Scene Videos/ });
+    const storyboardsToggle = featureToggles.getByRole("checkbox", { name: /Enable Storyboards/ });
+    await expect(gameIllustratorCard).toBeVisible();
+    await expect(sceneVideosToggle).not.toBeChecked();
+    await expect(storyboardsToggle).not.toBeChecked();
+    await expect(gameIllustratorCard.locator('[data-agent-settings-subsection="scene-videos"]')).toHaveCount(0);
+    await expect(gameIllustratorCard.locator('[data-agent-settings-subsection="storyboards"]')).toHaveCount(0);
+
+    await featureToggles.getByText("Enable Scene Videos", { exact: true }).click();
+    const gameSceneVideosSubsection = gameIllustratorCard.locator('[data-agent-settings-subsection="scene-videos"]');
+    await expect(sceneVideosToggle).toBeChecked();
+    await expect(gameSceneVideosSubsection).toBeVisible();
+    await expect(gameSceneVideosSubsection.getByRole("heading", { name: "Scene Videos" })).toBeVisible();
+    await expect(gameSceneVideosSubsection.locator("[data-agent-settings-subsection-header] > svg")).toHaveCount(0);
+
+    await featureToggles.getByText("Enable Storyboards", { exact: true }).click();
+    const gameStoryboardsSubsection = gameIllustratorCard.locator('[data-agent-settings-subsection="storyboards"]');
+    await expect(storyboardsToggle).toBeChecked();
+    await expect(gameStoryboardsSubsection).toBeVisible();
+    await expect(gameStoryboardsSubsection.getByRole("heading", { name: "Storyboards" })).toBeVisible();
+    await expect(gameStoryboardsSubsection.locator("[data-agent-settings-subsection-header] > svg")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await Promise.all([chat.id, gameChat.id].map((chatId) => request.delete(`/api/chats/${chatId}`)));
   }
 });
 
@@ -2437,6 +6450,22 @@ test("Hierarchical Maps settings stay inside the active agent entry", async ({ p
       await expect(agentEntry.getByTestId("hierarchical-maps-controls")).toBeVisible();
       await expect(drawer.locator("marinara-capability-hierarchical-maps")).toHaveCount(1);
       await expect(agentEntry.locator("marinara-capability-hierarchical-maps")).toHaveCount(1);
+
+      if (chat.mode === "game") {
+        await expect(drawer.getByText("Scene Videos", { exact: true })).toHaveCount(0);
+        await expect(drawer.getByText("Storyboards", { exact: true })).toHaveCount(0);
+        await page.locator('[data-chat-toolbar-panel-action="settings"]').click();
+        await expect(drawer).toHaveCount(0);
+        const mapPanel = page.locator('[data-tour="game-map"]:visible').first();
+        const narrationPanel = page.locator('[data-component="GameNarration.ActivePanel"]');
+        await expect(mapPanel).toBeVisible();
+        await expect(narrationPanel).toBeVisible();
+        const [mapBackground, narrationBackground] = await Promise.all([
+          mapPanel.evaluate((element) => getComputedStyle(element).backgroundColor),
+          narrationPanel.evaluate((element) => getComputedStyle(element).backgroundColor),
+        ]);
+        expect(mapBackground).toBe(narrationBackground);
+      }
     }
     expect(errors).toEqual([]);
   } finally {
@@ -2489,10 +6518,13 @@ test("Roleplay setup points empty agent libraries to the Agents tab", async ({ p
     await nextButton.click();
     await expect(page.getByRole("heading", { name: "Pick a Preset", exact: true })).toBeVisible();
     await nextButton.click();
-    const skipChoices = page.getByRole("button", { name: "Skip", exact: true });
-    await expect(skipChoices).toBeVisible();
-    await skipChoices.click();
-    await expect(page.getByRole("heading", { name: "Persona & Characters", exact: true })).toBeVisible();
+    const participantsHeading = page.getByRole("heading", { name: "Persona & Characters", exact: true });
+    const choiceDialog = page.getByRole("dialog", { name: "Configure Preset Variables" });
+    await expect(choiceDialog.or(participantsHeading).first()).toBeVisible();
+    if (await choiceDialog.isVisible()) {
+      await choiceDialog.getByRole("button", { name: "Skip", exact: true }).click();
+    }
+    await expect(participantsHeading).toBeVisible();
     await nextButton.click();
     await expect(page.getByRole("heading", { name: "Attach Lorebooks", exact: true })).toBeVisible();
     await nextButton.click();
@@ -2743,6 +6775,77 @@ test("Professor Mari chat fills the mobile home viewport and keeps its composer 
     .toBe(true);
 });
 
+test("Professor Mari dependency and sensitive-file reviews stay explicit across viewports", async ({ page }) => {
+  await page.route("**/api/professor-mari/workspace/status*", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        enabled: true,
+        piAvailable: false,
+        workspace: "/tmp/marinara",
+        dataDir: "/tmp/marinara/data",
+        tools: ["read", "grep", "find", "ls", "edit", "write", "bash", "dependency", "app_data"],
+        shellSandbox: { available: true, backend: "macos-seatbelt" },
+        dbAccess: "server-managed",
+        connection: null,
+        skills: [],
+        skillDiagnostics: [],
+        active: false,
+        pendingApprovals: [
+          {
+            kind: "dependency_install",
+            id: "dependency-review-e2e",
+            sessionId: "e2e",
+            packageName: "nanoid",
+            version: "5.1.11",
+            target: "server",
+            dependencyType: "dependency",
+            integrity: "sha512-regression-integrity",
+            tarballUrl: "https://registry.npmjs.org/nanoid/-/nanoid-5.1.11.tgz",
+            directDependencies: [],
+            reason: "Generate stable local IDs.",
+            requestedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          },
+          {
+            kind: "sensitive_file",
+            id: "file-review-e2e",
+            sessionId: "e2e",
+            path: "package.json",
+            changeType: "update",
+            beforeHash: "sha256:before",
+            afterHash: "sha256:after",
+            preview: 'Before:\\n{"private":true}\\n\\nAfter:\\n{"private":true,"scripts":{"safe":"node safe.mjs"}}',
+            previewTruncated: false,
+            reason: "Add a reviewed launcher command.",
+            requestedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+        history: [],
+        error: null,
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page
+    .locator('[data-component="HomeProfessorMariChat.MariPanel"]')
+    .getByRole("button", { name: "Ask Professor Mari" })
+    .click();
+
+  const window = page.locator('[data-component="HomeProfessorMariChat.Window"]');
+  await expect(window.getByText("Install this dependency?")).toBeVisible();
+  await expect(window.getByText("nanoid@5.1.11")).toBeVisible();
+  await expect(window.getByRole("button", { name: "Install" })).toBeVisible();
+  await expect(window.getByRole("button", { name: "Not now" })).toBeVisible();
+  await expect(window.getByText("Apply sensitive file change?")).toBeVisible();
+  await expect(window.getByText("package.json", { exact: true })).toBeVisible();
+  await expect(window.getByRole("button", { name: "Apply change" })).toBeVisible();
+  await expect(window.getByRole("button", { name: "Discard" })).toBeVisible();
+  await expect.poll(() => window.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+});
+
 test("Lorebook Save keeps Overview stable while the updated detail cache settles", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.includes("mobile"), "Desktop editor regression");
 
@@ -2805,47 +6908,144 @@ test("Lorebook Save keeps Overview stable while the updated detail cache settles
   }
 });
 
-test("selected Lorebook entries accept one batch setting update", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name.includes("mobile"), "Desktop editor batch controls are covered on desktop.");
-
-  const name = `Lorebook batch edit ${Date.now()}`;
+test("selected Lorebook entries mirror safe edits and choose a move destination on demand", async ({ page }) => {
+  const name = `Lorebook batch edit ${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const targetName = `${name} destination`;
   const createResponse = await page.request.post("/api/lorebooks", {
     data: { name, description: "Temporary batch-edit regression lorebook.", category: "world", enabled: true },
   });
   expect(createResponse.ok()).toBeTruthy();
   const lorebook = (await createResponse.json()) as { id: string };
+  const targetResponse = await page.request.post("/api/lorebooks", {
+    data: { name: targetName, description: "Temporary move target.", category: "world", enabled: true },
+  });
+  expect(targetResponse.ok()).toBeTruthy();
+  const targetLorebook = (await targetResponse.json()) as { id: string };
 
   try {
-    for (const entryName of ["Batch Entry One", "Batch Entry Two"]) {
+    const createdEntries: Array<{ id: string; name: string }> = [];
+    for (const [index, entryName] of ["Batch Entry One", "Batch Entry Two"].entries()) {
       const entryResponse = await page.request.post(`/api/lorebooks/${lorebook.id}/entries`, {
-        data: { name: entryName, content: `${entryName} content`, preventRecursion: true },
+        data: {
+          name: entryName,
+          description: `${entryName} description`,
+          content: `${entryName} content`,
+          keys: [`primary-${index + 1}`],
+          secondaryKeys: [`secondary-${index + 1}`],
+          preventRecursion: true,
+          useRegex: false,
+        },
       });
       expect(entryResponse.ok()).toBeTruthy();
+      createdEntries.push((await entryResponse.json()) as { id: string; name: string });
     }
 
     await page.goto("/");
     await page.locator('[data-tour="panel-lorebooks"]').click();
     await page.getByText(name, { exact: true }).click();
     await page.getByRole("button", { name: /^Entries/ }).click();
-    await page.getByTitle("Select entries to copy or move").click();
+    await expect(
+      page.getByText(
+        "Use the Select button above to enter batch editing mode and edit multiple entries at once.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await page.getByTitle("Select entries for batch editing, copying, moving, or deletion").click();
     await page.getByRole("button", { name: "Select all", exact: true }).click();
     await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
-    await page.getByLabel("Setting to apply to selected entries").selectOption("preventRecursion");
-    await page.getByLabel("Value to apply to selected entries").selectOption("false");
-    await page.getByRole("button", { name: "Apply", exact: true }).click();
-    await expect(page.getByText("Prevent recursion updated for 2 entries.")).toBeVisible();
+    await expect(page.getByRole("status")).toContainText(
+      "You are in batch editing mode. Change applied to one entry will apply to all the selected ones.",
+    );
+    await expect(page.getByLabel("Setting to apply to selected entries")).toHaveCount(0);
+    await expect(page.getByLabel("Value to apply to selected entries")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("Destination lorebook", { exact: true })).toHaveCount(0);
 
-    const entriesResponse = await page.request.get(`/api/lorebooks/${lorebook.id}/entries`);
-    expect(entriesResponse.ok()).toBeTruthy();
-    const entries = (await entriesResponse.json()) as Array<{ preventRecursion: boolean }>;
-    expect(entries).toHaveLength(2);
-    expect(entries.every((entry) => entry.preventRecursion === false)).toBe(true);
+    const firstEntryRow = page.locator(`[data-lorebook-entry-row-id="${createdEntries[0]!.id}"]`);
+    await firstEntryRow.getByRole("button", { name: "Enable regex key matching", exact: true }).click();
+    await expect
+      .poll(async () => {
+        const entriesResponse = await page.request.get(`/api/lorebooks/${lorebook.id}/entries`);
+        const entries = (await entriesResponse.json()) as Array<{ useRegex: boolean }>;
+        return entries.map((entry) => entry.useRegex);
+      })
+      .toEqual([true, true]);
+
+    await firstEntryRow.getByRole("button", { name: "Expand entry", exact: true }).click();
+    await firstEntryRow
+      .getByText("Role", { exact: true })
+      .locator("..")
+      .getByRole("combobox")
+      .selectOption("assistant");
+    const descriptionField = firstEntryRow.locator("textarea").first();
+    await descriptionField.fill("Only the first description changes.");
+    await descriptionField.blur();
+    await expect
+      .poll(async () => {
+        const entriesResponse = await page.request.get(`/api/lorebooks/${lorebook.id}/entries`);
+        const entries = (await entriesResponse.json()) as Array<{
+          content: string;
+          description: string;
+          keys: string[];
+          role: string;
+          secondaryKeys: string[];
+        }>;
+        return entries.map((entry) => ({
+          content: entry.content,
+          description: entry.description,
+          keys: entry.keys,
+          role: entry.role,
+          secondaryKeys: entry.secondaryKeys,
+        }));
+      })
+      .toEqual([
+        {
+          content: "Batch Entry One content",
+          description: "Only the first description changes.",
+          keys: ["primary-1"],
+          role: "assistant",
+          secondaryKeys: ["secondary-1"],
+        },
+        {
+          content: "Batch Entry Two content",
+          description: "Batch Entry Two description",
+          keys: ["primary-2"],
+          role: "assistant",
+          secondaryKeys: ["secondary-2"],
+        },
+      ]);
+
+    const batchToolbar = page.getByRole("status").locator("..");
+    const moveButton = batchToolbar.getByRole("button", { name: "Move", exact: true });
+    const deleteButton = batchToolbar.getByRole("button", { name: "Delete", exact: true });
+    await expect(moveButton).toHaveClass(/mari-editor-action/);
+    await expect(deleteButton).toHaveClass(/mari-editor-action/);
+    await expect(moveButton).not.toHaveClass(/destructive/);
+    await moveButton.click();
+    const moveDialog = page.getByRole("dialog", { name: "Move Lorebook Entries", exact: true });
+    await expect(moveDialog).toBeVisible();
+    await moveDialog.getByLabel("Destination lorebook", { exact: true }).selectOption(targetLorebook.id);
+    await moveDialog.getByRole("button", { name: "Move entries", exact: true }).click();
+    await expect(moveDialog).toBeHidden();
+    await expect
+      .poll(async () => {
+        const [sourceEntriesResponse, targetEntriesResponse] = await Promise.all([
+          page.request.get(`/api/lorebooks/${lorebook.id}/entries`),
+          page.request.get(`/api/lorebooks/${targetLorebook.id}/entries`),
+        ]);
+        return {
+          source: ((await sourceEntriesResponse.json()) as unknown[]).length,
+          target: ((await targetEntriesResponse.json()) as unknown[]).length,
+        };
+      })
+      .toEqual({ source: 0, target: 2 });
   } finally {
     await page.request.delete(`/api/lorebooks/${lorebook.id}`).catch(() => undefined);
+    await page.request.delete(`/api/lorebooks/${targetLorebook.id}`).catch(() => undefined);
   }
 });
 
-test("Lorebook context filter chips keep complete borders inside their scroll areas", async ({ page }, testInfo) => {
+test("Lorebook context filter chips expose Noodle and keep complete borders", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.includes("mobile"), "Desktop Lorebook filter geometry is covered on desktop.");
 
   const suffix = Date.now();
@@ -2882,6 +7082,7 @@ test("Lorebook context filter chips keep complete borders inside their scroll ar
     },
   });
   expect(entryResponse.ok()).toBeTruthy();
+  const entry = (await entryResponse.json()) as { id: string };
 
   try {
     await page.goto("/");
@@ -2896,6 +7097,18 @@ test("Lorebook context filter chips keep complete borders inside their scroll ar
     await expect(chips.first()).toBeVisible();
     expect(await chips.count()).toBeGreaterThan(8);
     await expect(filterArea.locator("button.mari-editor-chip--accent")).toHaveCount(4);
+
+    const noodleChip = filterArea.getByRole("button", { name: "Noodle", exact: true });
+    await expect(noodleChip).toBeVisible();
+    await noodleChip.click();
+    await expect(noodleChip).toHaveClass(/mari-editor-chip--accent/u);
+    await expect
+      .poll(async () => {
+        const entriesResponse = await page.request.get(`/api/lorebooks/${lorebook.id}/entries`);
+        const entries = (await entriesResponse.json()) as Array<{ id: string; generationTriggerFilters: string[] }>;
+        return entries.find((candidate) => candidate.id === entry.id)?.generationTriggerFilters ?? [];
+      })
+      .toContain("noodle");
 
     const invalidBorders = await chips.evaluateAll((elements) =>
       elements
@@ -2959,6 +7172,92 @@ test("Conversation autocompletes and renders standard emoji shortcodes", async (
   }
 });
 
+test("streamed profile and full-backup ZIPs round-trip through import preview", async ({ request }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("desktop"), "Backup archive round-trip is covered once on desktop.");
+  test.setTimeout(90_000);
+
+  const characterResponse = await request.post("/api/characters", {
+    data: {
+      data: {
+        name: `Backup archive smoke ${Date.now()}`,
+        description: "A small fixture that must survive the sharded profile archive.",
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+
+  try {
+    const automaticSettingsResponse = await request.get("/api/backup/automatic");
+    expect(automaticSettingsResponse.ok()).toBeTruthy();
+    const automaticSettings = (await automaticSettingsResponse.json()) as { enabled: boolean };
+    expect(automaticSettings.enabled).toBe(false);
+
+    const enableAutomaticResponse = await request.put("/api/backup/automatic", {
+      data: { enabled: true, frequency: "daily" },
+    });
+    expect(enableAutomaticResponse.ok()).toBeTruthy();
+    await expect
+      .poll(
+        async () => {
+          const statusResponse = await request.get("/api/backup/automatic");
+          if (!statusResponse.ok()) return false;
+          const status = (await statusResponse.json()) as {
+            backupExists: boolean;
+            lastBackupAt: string | null;
+            lastError: string | null;
+          };
+          return status.backupExists && Boolean(status.lastBackupAt) && status.lastError === null;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+
+    const archiveRequests = [
+      {
+        name: "marinara-profile.zip",
+        load: () => request.get("/api/backup/export-profile?format=zip", { timeout: 60_000 }),
+      },
+      {
+        name: "marinara-backup.zip",
+        load: () => request.post("/api/backup/download", { timeout: 60_000 }),
+      },
+    ];
+
+    for (const archiveRequest of archiveRequests) {
+      const archiveResponse = await archiveRequest.load();
+      expect(archiveResponse.ok(), `${archiveRequest.name} should download`).toBeTruthy();
+      expect(archiveResponse.headers()["content-type"]).toContain("application/zip");
+      const archive = await archiveResponse.body();
+      expect(archive.subarray(0, 2).toString("ascii")).toBe("PK");
+      expect(Number(archiveResponse.headers()["content-length"])).toBe(archive.length);
+
+      const previewResponse = await request.post("/api/backup/import-profile?preview=true", {
+        multipart: {
+          file: {
+            name: archiveRequest.name,
+            mimeType: "application/zip",
+            buffer: archive,
+          },
+        },
+        timeout: 60_000,
+      });
+      expect(previewResponse.ok(), `${archiveRequest.name} should preview-import`).toBeTruthy();
+      const preview = (await previewResponse.json()) as {
+        success: boolean;
+        preview: boolean;
+        imported: { characters: number };
+      };
+      expect(preview.success).toBe(true);
+      expect(preview.preview).toBe(true);
+      expect(preview.imported.characters).toBeGreaterThanOrEqual(1);
+    }
+  } finally {
+    await request.put("/api/backup/automatic", { data: { enabled: false, frequency: "daily" } }).catch(() => undefined);
+    await request.delete(`/api/characters/${character.id}`).catch(() => undefined);
+  }
+});
+
 test("home page stays fitted while FAQ behavior matches the viewport", async ({ page }, testInfo) => {
   const errors = collectUnexpectedErrors(page);
   const mobile = testInfo.project.name.includes("mobile");
@@ -2987,6 +7286,16 @@ test("home page stays fitted while FAQ behavior matches the viewport", async ({ 
     await expect(mobileFaqLauncher.locator(".lucide-chevron-right")).toHaveCount(0);
 
     const recentChats = page.locator('[data-component="RecentChats"]');
+    await expect(recentChats.locator(".overflow-x-auto")).toHaveCount(0);
+    expect(await recentChats.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBeTruthy();
+    const recentChatButtons = recentChats.getByRole("button");
+    const recentChatButtonCount = await recentChatButtons.count();
+    if (recentChatButtonCount > 1) {
+      const rowPositions = await recentChatButtons.evaluateAll((buttons) =>
+        buttons.map((button) => Math.round(button.getBoundingClientRect().top)),
+      );
+      expect(new Set(rowPositions).size).toBe(1);
+    }
     const mariPanel = page.locator('[data-component="HomeProfessorMariChat.MariPanel"]');
     const mariSprite = page.locator('[data-component="HomeProfessorMariChat.Scene"] [data-part="sprite"]');
     const mobileGeometry = await Promise.all([
@@ -3493,6 +7802,12 @@ test("Noodle posts tag invited characters with @handle mentions", async ({ page 
 
     await page.reload();
     await page.locator('[data-tour="noodle-tab"]').click();
+    const desktopHome = noodle.getByRole("button", { name: "Home", exact: true });
+    if (await desktopHome.isVisible()) {
+      await desktopHome.click();
+    } else {
+      await noodle.getByRole("button", { name: "Noodle home" }).click();
+    }
     const replyMention = page
       .locator(`[data-noodle-interaction-id="${reply.id}"]`)
       .getByRole("button", { name: "View @professor_mari profile" });
@@ -3598,10 +7913,10 @@ test("Noodle polls support character creation and voting on both sides", async (
 
     const composer = noodle.locator('[data-component="NoodleView.InlineComposer"]');
     await composer.getByTitle("Create poll").click();
-    await page.getByPlaceholder("Ask a question").fill("Which experiment comes next?");
+    await page.getByPlaceholder("What question do you want to ask?").fill("Which experiment comes next?");
     await page.getByPlaceholder("Option 1").fill("Robotics");
     await page.getByPlaceholder("Option 2").fill("Alchemy");
-    await page.getByRole("button", { name: "Add Poll", exact: true }).click();
+    await page.getByRole("button", { name: "Add poll", exact: true }).click();
     await expect(composer.locator('[data-component="NoodleView.DraftPoll"]')).toBeVisible();
 
     const personaPollResponsePromise = page.waitForResponse(
@@ -4157,9 +8472,12 @@ test("Noodle reply notifications focus the actionable timeline reply", async ({ 
     ).toBe(true);
 
     await nestedComposer.getByTitle("Attach image").click();
-    const replyImageDivider = page.locator('[data-component="NoodleView.ReplyImageDivider"]');
-    await expect(replyImageDivider).toBeVisible();
-    await expect(replyImageDivider).toHaveCSS("color", "rgb(126, 167, 255)");
+    await expect(page.getByRole("heading", { name: "Add an image", exact: true })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Image URL", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload from device", exact: true })).toHaveCSS(
+      "background-color",
+      "rgb(126, 167, 255)",
+    );
 
     expect(errors).toEqual([]);
   } finally {
@@ -4346,15 +8664,15 @@ test("Noodle mobile shell keeps navigation usable across every view", async ({ p
   expect(retainedDuringCollapse).toBe(true);
   await expect(drawer).toHaveCount(0);
 
-  await noodle.getByRole("button", { name: "Open Noodle account menu" }).click();
+  await bottomNav.getByRole("button", { name: "Open Noodle account menu" }).click();
   await expect(accountMenu).toBeVisible();
   await accountMenu.getByRole("button", { name: "Post", exact: true }).click();
   await expect(drawer).toHaveCount(0);
   const composer = page.getByRole("heading", { name: "New post" });
   await expect(composer).toBeVisible();
-  await page.getByRole("button", { name: "Close post composer" }).click();
+  await page.getByRole("button", { name: "Close New post" }).click();
 
-  await noodle.getByRole("button", { name: "Open Noodle account menu" }).click();
+  await bottomNav.getByRole("button", { name: "Open Noodle account menu" }).click();
   await accountMenu.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(drawer).toHaveCount(0);
   await expect(noodle.getByRole("heading", { name: "Noodle settings" })).toBeVisible();
@@ -4373,18 +8691,22 @@ test("Noodle mobile shell keeps navigation usable across every view", async ({ p
   await noodle.getByRole("button", { name: "Back to Noodle timeline" }).click();
   await expect(header).toBeVisible();
 
-  await noodle.getByRole("button", { name: "Open Noodle account menu" }).click();
+  await bottomNav.getByRole("button", { name: "Open Noodle account menu" }).click();
   await accountMenu.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(drawer).toHaveCount(0);
 
-  const timelineScroller = noodle.locator("main");
-  await timelineScroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+  const timelineScroller = noodle.locator('[data-component="NoodleView.TimelineScroller"]');
+  await timelineScroller.evaluate((element) => {
+    const content = element.firstElementChild as HTMLElement | null;
+    if (content) content.style.minHeight = `${element.clientHeight + 100}px`;
+    element.scrollTo({ top: element.scrollHeight });
+  });
   expect(await timelineScroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await bottomNav.getByRole("button", { name: "Noodle home" }).click();
   await expect(header).toBeVisible();
   await expect.poll(() => timelineScroller.evaluate((element) => element.scrollTop)).toBe(0);
 
-  await noodle.getByRole("button", { name: "Open Noodle account menu" }).click();
+  await bottomNav.getByRole("button", { name: "Open Noodle account menu" }).click();
   await accountMenu.getByRole("button", { name: "Profile", exact: true }).click();
   await expect(drawer).toHaveCount(0);
   await expect(noodle.getByRole("heading", { name: "Profile", exact: true })).toBeVisible();
@@ -4438,6 +8760,125 @@ test("chat mode tabs and new-chat actions stay reachable", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("Roleplay reduced paint effects preserve semantic and custom styling", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Reduced Roleplay paint styling is covered on desktop.");
+
+  const characterResponse = await page.request.post("/api/characters", {
+    data: {
+      data: {
+        name: "Reduced Paint Tint",
+        extensions: { boxColor: "#123456" },
+      },
+    },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const character = (await characterResponse.json()) as { id: string };
+  const chatResponse = await page.request.post("/api/chats", {
+    data: { name: "Reduced Roleplay Paint Smoke", mode: "roleplay", characterIds: [character.id] },
+  });
+  expect(chatResponse.ok()).toBeTruthy();
+  const chat = (await chatResponse.json()) as { id: string };
+
+  try {
+    const userMessageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+      data: {
+        role: "user",
+        content: "The default bubble should become transparent.",
+      },
+    });
+    expect(userMessageResponse.ok()).toBeTruthy();
+    const messageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+      data: {
+        role: "assistant",
+        characterId: character.id,
+        content: "A semantic ring must survive the lighter paint profile.",
+        extra: { isConversationStart: true },
+      },
+    });
+    expect(messageResponse.ok()).toBeTruthy();
+
+    await page.addInitScript((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+    await page.goto("/");
+
+    const surface = page.locator('[data-chat-mode="roleplay"]');
+    const bubble = page.locator('[data-message-role="assistant"] .mari-rp-bubble').first();
+    const defaultBubble = page.locator('[data-message-role="user"] .mari-rp-bubble').first();
+    await expect(surface).not.toHaveClass(/mari-rp-reduced-paint/);
+    await expect(bubble).toBeVisible();
+    await expect(page.locator(".rpg-vignette")).not.toHaveCSS("display", "none");
+
+    await page.locator('[data-tour="panel-settings"]').click();
+    await page.getByRole("tab", { name: "Appearance" }).click();
+    const reducedPaintToggle = page.getByLabel("Reduced paint effects");
+    await reducedPaintToggle.scrollIntoViewIfNeeded();
+    await page.getByText("Reduced paint effects", { exact: true }).click();
+    await expect(reducedPaintToggle).toBeChecked();
+
+    await expect(surface).toHaveClass(/mari-rp-reduced-paint/);
+    const reducedStyles = await bubble.evaluate((element) => {
+      const bubbleStyle = getComputedStyle(element);
+      const overlayStyle = getComputedStyle(document.querySelector(".rpg-overlay")!);
+      const vignetteStyle = getComputedStyle(document.querySelector(".rpg-vignette")!);
+      return {
+        backgroundImage: bubbleStyle.backgroundImage,
+        boxShadow: bubbleStyle.boxShadow,
+        dropShadow: bubbleStyle.getPropertyValue("--tw-shadow").trim(),
+        overlayBackgroundImage: overlayStyle.backgroundImage,
+        overlayBackgroundColor: overlayStyle.backgroundColor,
+        vignetteDisplay: vignetteStyle.display,
+      };
+    });
+    expect(reducedStyles.backgroundImage).toContain("linear-gradient");
+    expect(reducedStyles.dropShadow).toBe("0 0 #0000");
+    expect(reducedStyles.boxShadow).not.toBe("none");
+    expect(reducedStyles.overlayBackgroundImage).toBe("none");
+    expect(reducedStyles.overlayBackgroundColor).toBe("rgba(8, 8, 18, 0.5)");
+    expect(reducedStyles.vignetteDisplay).toBe("none");
+
+    await page.evaluate(() => {
+      const style = document.createElement("style");
+      style.id = "reduced-paint-card-css-smoke";
+      style.textContent = ".mari-card-css .mari-message-bubble { background: rgb(1, 2, 3); }";
+      document.head.append(style);
+    });
+    await expect(bubble).toHaveCSS("background-color", "rgb(1, 2, 3)");
+    await expect(bubble).toHaveCSS("background-image", "none");
+    await page.evaluate(() => document.getElementById("reduced-paint-card-css-smoke")?.remove());
+
+    const opacitySlider = page.getByLabel("Roleplay Messages Background Opacity");
+    await opacitySlider.focus();
+    for (let step = 0; step < 18; step += 1) await opacitySlider.press("ArrowLeft");
+    await expect(opacitySlider).toHaveValue("0");
+    await expect(defaultBubble).toHaveAttribute("data-roleplay-bubble-transparent", "true");
+    await expect(defaultBubble).toHaveCSS("background-image", "none");
+    await expect(defaultBubble).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(bubble).not.toHaveAttribute("data-roleplay-bubble-transparent", "true");
+    expect(await bubble.evaluate((element) => getComputedStyle(element).backgroundImage)).toContain("rgb(18, 52, 86)");
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const persisted = JSON.parse(localStorage.getItem("marinara-engine-ui") ?? '{"state":{}}') as {
+            state?: { roleplayReducedPaintEffects?: unknown; chatFontOpacity?: unknown };
+          };
+          return [persisted.state?.roleplayReducedPaintEffects, persisted.state?.chatFontOpacity];
+        }),
+      )
+      .toEqual([true, 0]);
+
+    await page.reload();
+    await expect(surface).toHaveClass(/mari-rp-reduced-paint/);
+    await expect(defaultBubble).toHaveAttribute("data-roleplay-bubble-transparent", "true");
+    await expect(bubble).not.toHaveAttribute("data-roleplay-bubble-transparent", "true");
+    await expect(bubble).not.toHaveCSS("box-shadow", "none");
+  } finally {
+    await Promise.all([
+      page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined),
+      page.request.delete(`/api/characters/${character.id}`).catch(() => undefined),
+    ]);
+  }
+});
+
 test("memory recall modal accepts clicks from chat settings", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.includes("desktop"), "Memory recall modal regression is covered on desktop.");
 
@@ -4467,6 +8908,175 @@ test("memory recall modal accepts clicks from chat settings", async ({ page }, t
   await dialog.getByText("0 memory chunks").click();
   await expect(dialog).toBeVisible();
   await expect(drawer.getByRole("heading", { name: "Chat Settings" })).toBeVisible();
+});
+
+test("mobile chat composer follows the visual viewport above the software keyboard", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes("mobile"), "Software-keyboard viewport behavior is mobile-only.");
+
+  const response = await page.request.post("/api/chats", {
+    data: {
+      name: "Mobile Keyboard Viewport Smoke",
+      mode: "roleplay",
+      characterIds: [],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const chat = (await response.json()) as { id: string };
+  for (let index = 0; index < 18; index += 1) {
+    const messageResponse = await page.request.post(`/api/chats/${chat.id}/messages`, {
+      data: {
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `Keyboard viewport history line ${index + 1}. ${"Keep the latest turn visible. ".repeat(3)}`,
+      },
+    });
+    expect(messageResponse.ok()).toBeTruthy();
+  }
+
+  await page.addInitScript(() => {
+    const state = {
+      height: window.innerHeight,
+      offsetTop: 0,
+    };
+    const viewport = new EventTarget();
+    Object.defineProperties(viewport, {
+      height: { configurable: true, get: () => state.height },
+      offsetTop: { configurable: true, get: () => state.offsetTop },
+      offsetLeft: { configurable: true, get: () => 0 },
+      pageLeft: { configurable: true, get: () => 0 },
+      pageTop: { configurable: true, get: () => state.offsetTop },
+      scale: { configurable: true, get: () => 1 },
+      width: { configurable: true, get: () => window.innerWidth },
+    });
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: viewport,
+    });
+    Object.defineProperty(window, "__setMarinaraVisualViewport", {
+      configurable: true,
+      value: (height: number, offsetTop: number) => {
+        state.height = height;
+        state.offsetTop = offsetTop;
+        viewport.dispatchEvent(new Event("resize"));
+        viewport.dispatchEvent(new Event("scroll"));
+      },
+    });
+  });
+  await page.addInitScript((chatId) => {
+    localStorage.setItem("marinara-active-chat-id", chatId);
+  }, chat.id);
+
+  try {
+    await page.goto("/");
+
+    const viewportMeta = page.locator('meta[name="viewport"]');
+    await expect(viewportMeta).toHaveAttribute("content", /interactive-widget=resizes-content/);
+
+    const shell = page.locator('[data-component="AppShell"]');
+    const composer = page.locator(".chat-input-container:visible");
+    const textarea = composer.locator("textarea:visible");
+    const transcript = page.locator(".mari-messages-scroll:visible").first();
+    await expect(transcript).toBeVisible();
+    await transcript.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect
+      .poll(() =>
+        transcript.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight),
+      )
+      .toBeLessThanOrEqual(2);
+    await expect(textarea).toBeVisible();
+    await textarea.focus();
+
+    await page.evaluate(() => {
+      (
+        window as typeof window & {
+          __setMarinaraVisualViewport: (height: number, offsetTop: number) => void;
+        }
+      ).__setMarinaraVisualViewport(360, 72);
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          height: getComputedStyle(document.documentElement).getPropertyValue("--mari-visual-viewport-height").trim(),
+          top: getComputedStyle(document.documentElement).getPropertyValue("--mari-visual-viewport-offset-top").trim(),
+        })),
+      )
+      .toEqual({ height: "360px", top: "72px" });
+
+    const [shellBox, composerBox] = await Promise.all([shell.boundingBox(), composer.boundingBox()]);
+    expect(shellBox).not.toBeNull();
+    expect(composerBox).not.toBeNull();
+    expect(Math.abs(shellBox!.y - 72)).toBeLessThanOrEqual(1);
+    expect(Math.abs(shellBox!.height - 360)).toBeLessThanOrEqual(1);
+    expect(composerBox!.y).toBeGreaterThanOrEqual(72);
+    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(432);
+    await expect
+      .poll(() =>
+        transcript.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight),
+      )
+      .toBeLessThanOrEqual(2);
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
+});
+
+test("kaomoji scrollbar presses stay inside the picker and use chat chroma", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.includes("mobile"), "Native desktop scrollbar behavior is desktop-only.");
+
+  const response = await page.request.post("/api/chats", {
+    data: {
+      name: "Kaomoji Scrollbar Smoke",
+      mode: "roleplay",
+      characterIds: [],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const chat = (await response.json()) as { id: string };
+
+  try {
+    await page.addInitScript((chatId) => {
+      localStorage.setItem("marinara-active-chat-id", chatId);
+    }, chat.id);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Kaomoji" }).click();
+    const picker = page.getByRole("dialog", { name: "Kaomoji picker" });
+    await expect(picker).toBeVisible();
+    const pickerBox = await picker.boundingBox();
+    expect(pickerBox).not.toBeNull();
+
+    await page.evaluate(({ x, y }) => {
+      document.documentElement.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    }, {
+      x: pickerBox!.x + pickerBox!.width - 1,
+      y: pickerBox!.y + pickerBox!.height / 2,
+    });
+    await expect(picker).toBeVisible();
+
+    const searchIconUsesChroma = await picker.locator("svg").first().evaluate((icon) => {
+      const iconColor = getComputedStyle(icon).color;
+      const chromaColor = getComputedStyle(document.documentElement)
+        .getPropertyValue("--marinara-chat-chrome-button-text-active")
+        .trim();
+      if (!chromaColor) return false;
+      const probe = document.createElement("span");
+      probe.style.color = chromaColor;
+      document.body.appendChild(probe);
+      const resolvedChromaColor = getComputedStyle(probe).color;
+      probe.remove();
+      return iconColor === resolvedChromaColor;
+    });
+    expect(searchIconUsesChroma).toBe(true);
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
 });
 
 test("mobile topbar remains reachable while sidebars switch", async ({ page }, testInfo) => {
@@ -4688,7 +9298,7 @@ test("mobile Game keeps CYOA usable above four HUD widgets", async ({ page, requ
   }
 });
 
-test("Roleplay displays a selected background when its file route is GET-only", async ({ page }) => {
+test("Roleplay displays a selected background when its file route is GET-only", async ({ page }, testInfo) => {
   const chatResponse = await page.request.post("/api/chats", {
     data: { name: "Roleplay Background Smoke", mode: "roleplay", characterIds: [] },
   });
@@ -4725,7 +9335,7 @@ test("Roleplay displays a selected background when its file route is GET-only", 
       await route.fulfill({
         status: 200,
         contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><path fill="#47234f" d="M0 0h2v2H0z"/></svg>',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="none"><path fill="#8f365f" d="M0 0h800v900H0z"/><path fill="#36548f" d="M800 0h800v900H800z"/></svg>',
       });
     });
     await page.addInitScript((chatId) => {
@@ -4736,6 +9346,16 @@ test("Roleplay displays a selected background when its file route is GET-only", 
     await page.locator('[data-tour="panel-settings"]').click();
     await page.getByPlaceholder("Search settings").fill("Backgrounds");
     await page.getByRole("button", { name: /Backgrounds Section/ }).click();
+    await page.getByRole("button", { name: "Remove" }).click();
+    await expect
+      .poll(async () =>
+        page
+          .locator("img.mari-background:not([src])")
+          .evaluateAll(
+            (layers) => layers.length > 0 && layers.every((layer) => (layer as HTMLElement).style.opacity === "0"),
+          ),
+      )
+      .toBe(true);
     await page.locator(`img[src="${backgroundUrl}"]`).locator("..").click();
 
     await expect
@@ -4746,13 +9366,42 @@ test("Roleplay displays a selected background when its file route is GET-only", 
             (layers, expectedUrl) =>
               layers.some(
                 (layer) =>
-                  (layer as HTMLElement).style.backgroundImage.includes(expectedUrl) &&
+                  (layer as HTMLImageElement).getAttribute("src")?.includes(expectedUrl) &&
                   (layer as HTMLElement).style.opacity === "1",
               ),
             backgroundUrl,
           ),
       )
       .toBe(true);
+
+    const roleplaySurface = page.locator('[data-chat-mode="roleplay"]');
+    const activeBackground = page.locator(`img.mari-background[src="${backgroundUrl}"]`);
+    await expect(activeBackground).toHaveCSS("object-fit", testInfo.project.name.includes("mobile") ? "cover" : "fill");
+    const expectBackgroundToFitRoleplaySurface = async () => {
+      await expect
+        .poll(async () => {
+          const [surfaceBox, backgroundBox] = await Promise.all([
+            roleplaySurface.boundingBox(),
+            activeBackground.boundingBox(),
+          ]);
+          if (!surfaceBox || !backgroundBox) return null;
+          return {
+            width: Math.round(backgroundBox.width - surfaceBox.width),
+            height: Math.round(backgroundBox.height - surfaceBox.height),
+          };
+        })
+        .toEqual({ width: 0, height: 0 });
+    };
+
+    await expectBackgroundToFitRoleplaySurface();
+    await page.locator('[data-tour="panel-settings"]').click();
+    await expectBackgroundToFitRoleplaySurface();
+    await page.locator('[data-tour="panel-settings"]').click();
+    await expectBackgroundToFitRoleplaySurface();
+    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await expectBackgroundToFitRoleplaySurface();
+    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await expectBackgroundToFitRoleplaySurface();
     expect(requestedMethods).toContain("GET");
     expect(requestedMethods).not.toContain("HEAD");
   } finally {
@@ -4778,10 +9427,9 @@ test("Background library organization works with desktop drag and touch drag", a
   let folderId: string | null = null;
 
   try {
-    const tagResponse = await page.request.patch(
-      `/api/backgrounds/${encodeURIComponent(uploaded.filename)}/tags`,
-      { data: { tags: ["smoke-folder"] } },
-    );
+    const tagResponse = await page.request.patch(`/api/backgrounds/${encodeURIComponent(uploaded.filename)}/tags`, {
+      data: { tags: ["smoke-folder"] },
+    });
     expect(tagResponse.ok()).toBeTruthy();
 
     await page.goto("/");
@@ -4790,7 +9438,9 @@ test("Background library organization works with desktop drag and touch drag", a
     await page.getByPlaceholder("Search settings").fill("Backgrounds");
     await page.getByRole("button", { name: /Backgrounds Section/ }).click();
 
-    await expect(page.getByText("Drag and drop backgrounds to folders, double-click or double-tap to rename.")).toBeVisible();
+    await expect(
+      page.getByText("Drag and drop backgrounds to folders, double-click or double-tap to rename."),
+    ).toBeVisible();
     const sortSelect = page.getByLabel("Sort backgrounds");
     await expect(sortSelect.locator("option")).toHaveText(["A-Z", "Z-A", "Newest", "Oldest"]);
     await page.getByRole("button", { name: /Tags \(/ }).click();
@@ -4798,7 +9448,15 @@ test("Background library organization works with desktop drag and touch drag", a
 
     const backgroundRow = page.locator(`[data-background-id="${backgroundId}"]`);
     await expect(backgroundRow).toBeVisible();
+    const backgroundActions = backgroundRow.locator("[data-background-actions]");
     const defaultToggle = backgroundRow.locator("[data-background-default-toggle]");
+    if (testInfo.project.name.includes("mobile")) {
+      await expect(backgroundActions).toBeVisible();
+    } else {
+      await expect(backgroundActions).toBeHidden();
+      await backgroundRow.hover();
+      await expect(backgroundActions).toBeVisible();
+    }
     await defaultToggle.scrollIntoViewIfNeeded();
     const starBefore = await defaultToggle.boundingBox();
     await defaultToggle.click();
@@ -4806,6 +9464,13 @@ test("Background library organization works with desktop drag and touch drag", a
     const starAfter = await defaultToggle.boundingBox();
     expect(Math.abs((starAfter?.x ?? 0) - (starBefore?.x ?? 0))).toBeLessThan(1);
     expect(Math.abs((starAfter?.y ?? 0) - (starBefore?.y ?? 0))).toBeLessThan(1);
+    if (!testInfo.project.name.includes("mobile")) {
+      await sortSelect.hover();
+      await expect(backgroundActions).toBeHidden();
+      await expect(backgroundRow.locator("[data-background-default-indicator]")).toBeVisible();
+      await backgroundRow.hover();
+      await expect(backgroundActions).toBeVisible();
+    }
     await defaultToggle.click();
 
     const [createFolderResponse] = await Promise.all([
@@ -4843,7 +9508,12 @@ test("Background library organization works with desktop drag and touch drag", a
             clientY: targetRect.top + Math.min(targetRect.height / 2, 20),
           });
           handle.dispatchEvent(
-            new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [start], changedTouches: [start] }),
+            new TouchEvent("touchstart", {
+              bubbles: true,
+              cancelable: true,
+              touches: [start],
+              changedTouches: [start],
+            }),
           );
           window.dispatchEvent(
             new TouchEvent("touchmove", { bubbles: true, cancelable: true, touches: [end], changedTouches: [end] }),

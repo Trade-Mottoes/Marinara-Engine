@@ -32,6 +32,7 @@ import { Modal } from "../ui/Modal";
 import { useChatStore } from "../../stores/chat.store";
 import { chatKeys } from "../../hooks/use-chats";
 import { useConnections } from "../../hooks/use-connections";
+import { useTranslation as useUiTranslation } from "react-i18next";
 
 interface EndSceneDialogProps {
   open: boolean;
@@ -49,6 +50,7 @@ interface ConnectionRow {
 type Tab = "configure" | "result";
 
 export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogProps) {
+  const { t: localizeUi } = useUiTranslation();
   const qc = useQueryClient();
   const setActiveChatId = useChatStore((s) => s.setActiveChatId);
   const { data: connectionsRaw } = useConnections();
@@ -163,7 +165,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
       qc.invalidateQueries({ queryKey: chatKeys.messages(res.originChatId) });
 
       setActiveChatId(res.originChatId);
-      toast.success("Scene concluded — summary added as a memory", { icon: "📖" });
+      toast.success(localizeUi("ui.chat.endscenedialog.sceneConcludedSummaryAddedAsAMemory"), { icon: "📖" });
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to commit scene summary");
@@ -175,22 +177,16 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
   const busy = composing || generating || committing;
 
   return (
-    <Modal open={open} onClose={busy ? () => {} : onClose} title="End Scene" width="max-w-3xl">
+    <Modal open={open} onClose={busy ? () => {} : onClose} title={localizeUi("ui.chat.endscenebar.endScene")} width="max-w-3xl">
       {composing ? (
         <div className="flex items-center gap-2 py-8 text-xs text-[var(--muted-foreground)]">
-          <Loader2 size="0.875rem" className="animate-spin" />
-          Loading scene context…
-        </div>
+          <Loader2 size="0.875rem" className="animate-spin" />{localizeUi("ui.chat.endscenedialog.loadingSceneContext")}</div>
       ) : (
         <div className="flex h-[36rem] max-h-full flex-col">
           {/* Tabs */}
           <div className="flex shrink-0 border-b border-[var(--border)]/40">
-            <TabButton active={activeTab === "configure"} onClick={() => setActiveTab("configure")}>
-              Configure
-            </TabButton>
-            <TabButton active={activeTab === "result"} onClick={() => setActiveTab("result")}>
-              Result
-              {generating && <Loader2 size="0.625rem" className="ml-1.5 animate-spin" />}
+            <TabButton active={activeTab === "configure"} onClick={() => setActiveTab("configure")}>{localizeUi("ui.chat.endscenedialog.configure")}</TabButton>
+            <TabButton active={activeTab === "result"} onClick={() => setActiveTab("result")}>{localizeUi("ui.chat.endscenedialog.result")}{generating && <Loader2 size="0.625rem" className="ml-1.5 animate-spin" />}
               {!generating && summary && (
                 <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
               )}
@@ -209,33 +205,28 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
               {/* Connection / maxTokens / temperature row */}
               <div className="grid grid-cols-2 gap-3">
                 <label className="block">
-                  <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
-                    Connection
-                  </span>
+                  <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.chat.conversationquicksetup.connection")}</span>
                   <select
                     value={connectionOverride ?? ""}
                     onChange={(e) => setConnectionOverride(e.target.value || null)}
                     disabled={busy}
                     className="mt-1 w-full rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-xs text-[var(--foreground)] outline-none transition-colors focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-50"
                   >
-                    <option value="">Default (agent chain → {resolvedConnectionId || "?"})</option>
-                    <option value={LOCAL_SIDECAR_CONNECTION_ID}>Local Model (sidecar)</option>
+                    <option value="">{localizeUi("ui.chat.endscenedialog.defaultAgentChain")} {resolvedConnectionId || "?"})</option>
+                    <option value={LOCAL_SIDECAR_CONNECTION_ID}>{localizeUi("ui.agents.agenteditor.localModelSidecar")}</option>
                     {connections.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} — {c.provider}:{c.model}
                       </option>
                     ))}
                   </select>
-                  <span className="mt-1 block text-[0.625rem] text-[var(--muted-foreground)]/70">
-                    Resolved: {resolvedConnectionId || "—"} ({resolvedModel || "?"})
+                  <span className="mt-1 block text-[0.625rem] text-[var(--muted-foreground)]/70">{localizeUi("ui.chat.endscenedialog.resolved")} {resolvedConnectionId || "—"} ({resolvedModel || "?"})
                   </span>
                 </label>
 
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block">
-                    <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
-                      Max output tokens
-                    </span>
+                    <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.chat.endscenedialog.maxOutputTokens")}</span>
                     <input
                       type="number"
                       min={64}
@@ -246,15 +237,11 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                       disabled={busy}
                       className="mt-1 w-full rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-xs text-[var(--foreground)] outline-none transition-colors focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-50"
                     />
-                    <span className="mt-1 block text-[0.625rem] text-[var(--muted-foreground)]/70">
-                      Safety net only.
-                    </span>
+                    <span className="mt-1 block text-[0.625rem] text-[var(--muted-foreground)]/70">{localizeUi("ui.chat.endscenedialog.safetyNetOnly")}</span>
                   </label>
 
                   <label className="block">
-                    <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
-                      Temperature
-                    </span>
+                    <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.chat.combinedworldpanel.temperature")}</span>
                     <input
                       type="number"
                       min={0}
@@ -266,9 +253,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                       className="mt-1 w-full rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-xs text-[var(--foreground)] outline-none transition-colors focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-50"
                     />
                     {inputTokenEstimate !== null && (
-                      <span className="mt-1 block text-[0.625rem] text-[var(--muted-foreground)]/70">
-                        Input ~{inputTokenEstimate.toLocaleString()} toks
-                      </span>
+                      <span className="mt-1 block text-[0.625rem] text-[var(--muted-foreground)]/70">{localizeUi("ui.chat.endscenedialog.input")}{inputTokenEstimate.toLocaleString()} {localizeUi("ui.chat.endscenedialog.toks")}</span>
                     )}
                   </label>
                 </div>
@@ -282,10 +267,8 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                   disabled={busy}
                   className="flex items-center gap-1 text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)] disabled:cursor-not-allowed"
                 >
-                  {systemPromptOpen ? <ChevronDown size="0.75rem" /> : <ChevronRight size="0.75rem" />}
-                  System prompt
-                  {!systemPromptOpen && (
-                    <span className="ml-1 normal-case text-[var(--muted-foreground)]/60">(click to edit)</span>
+                  {systemPromptOpen ? <ChevronDown size="0.75rem" /> : <ChevronRight size="0.75rem" />}{localizeUi("ui.chat.endscenedialog.systemPrompt")}{!systemPromptOpen && (
+                    <span className="ml-1 normal-case text-[var(--muted-foreground)]/60">{localizeUi("ui.chat.endscenedialog.clickToEdit")}</span>
                   )}
                 </button>
                 {systemPromptOpen && (
@@ -301,9 +284,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
 
               {/* Scene transcript */}
               <label className="block">
-                <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
-                  Scene transcript
-                </span>
+                <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.chat.endscenedialog.sceneTranscript")}</span>
                 <textarea
                   value={sceneTranscript}
                   onChange={(e) => setSceneTranscript(e.target.value)}
@@ -315,9 +296,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
 
               {/* Instructions */}
               <label className="block">
-                <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
-                  Instructions
-                </span>
+                <span className="text-[0.625rem] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">{localizeUi("ui.chat.professormariskillsmenu.instructions")}</span>
                 <textarea
                   value={userInstructions}
                   onChange={(e) => setUserInstructions(e.target.value)}
@@ -333,9 +312,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                   onClick={onClose}
                   disabled={busy}
                   className="rounded-lg px-3 py-1 text-[0.625rem] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] disabled:opacity-50"
-                >
-                  Cancel
-                </button>
+                >{localizeUi("chat.delete.dialog.cancel")}</button>
                 <button
                   onClick={handleGenerate}
                   disabled={busy}
@@ -348,7 +325,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                   ) : (
                     <Sparkles size="0.625rem" />
                   )}
-                  {generating ? "Generating…" : summary ? "Regenerate" : "Generate"}
+                  {generating ?localizeUi("ui.chat.endscenedialog.generating") : summary ?localizeUi("ui.agents.secretplotpanel.regenerate") :localizeUi("ui.characters.characterclipcard.generate")}
                 </button>
               </div>
             </div>
@@ -360,25 +337,18 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
               <div className="flex flex-1 flex-col rounded-lg bg-[var(--secondary)] p-4">
                 {generating ? (
                   <div className="m-auto flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-                    <Loader2 size="0.875rem" className="animate-spin" />
-                    Generating summary…
-                  </div>
+                    <Loader2 size="0.875rem" className="animate-spin" />{localizeUi("ui.chat.endscenedialog.generatingSummary")}</div>
                 ) : summary ? (
                   <>
                     <div className="flex-1 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[var(--foreground)]">
                       {summary}
                     </div>
                     <div className="mt-2 shrink-0 border-t border-[var(--border)]/30 pt-2 text-[0.625rem] text-[var(--muted-foreground)]/70">
-                      {summary.split(/\s+/).filter(Boolean).length} words ·{" "}
-                      {resolvedConnectionId} ({resolvedModel}) · edit further on the chat once accepted
-                    </div>
+                      {summary.split(/\s+/).filter(Boolean).length} {localizeUi("ui.chat.endscenedialog.words")}{" "}
+                      {resolvedConnectionId} ({resolvedModel}{localizeUi("ui.chat.endscenedialog.editFurtherOnTheChatOnceAccepted")}</div>
                   </>
                 ) : (
-                  <div className="m-auto text-center text-xs text-[var(--muted-foreground)]">
-                    No summary yet.
-                    <br />
-                    Switch to <strong className="text-[var(--foreground)]">Configure</strong> and click Generate.
-                  </div>
+                  <div className="m-auto text-center text-xs text-[var(--muted-foreground)]">{localizeUi("ui.chat.endscenedialog.noSummaryYet")}<br />{localizeUi("ui.chat.endscenedialog.switchTo")} <strong className="text-[var(--foreground)]">{localizeUi("ui.chat.endscenedialog.configure")}</strong> {localizeUi("ui.chat.endscenedialog.andClickGenerate")}</div>
                 )}
               </div>
 
@@ -388,16 +358,12 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                   onClick={onClose}
                   disabled={busy}
                   className="rounded-lg px-3 py-1 text-[0.625rem] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] disabled:opacity-50"
-                >
-                  Cancel
-                </button>
+                >{localizeUi("chat.delete.dialog.cancel")}</button>
                 <button
                   onClick={() => setActiveTab("configure")}
                   disabled={busy}
                   className="rounded-lg px-3 py-1 text-[0.625rem] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] disabled:opacity-50"
-                >
-                  ← Back to Configure
-                </button>
+                >{localizeUi("ui.chat.endscenedialog.backToConfigure")}</button>
                 <button
                   onClick={handleAccept}
                   disabled={busy || !summary.trim()}
@@ -406,9 +372,7 @@ export function EndSceneDialog({ open, onClose, sceneChatId }: EndSceneDialogPro
                     "disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none disabled:active:scale-100",
                   )}
                 >
-                  {committing ? <Loader2 size="0.625rem" className="animate-spin" /> : <Save size="0.625rem" />}
-                  Accept &amp; End Scene
-                </button>
+                  {committing ? <Loader2 size="0.625rem" className="animate-spin" /> : <Save size="0.625rem" />}{localizeUi("ui.chat.endscenedialog.acceptEndScene")}</button>
               </div>
             </div>
           )}

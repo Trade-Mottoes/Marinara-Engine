@@ -848,7 +848,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
 
   // ── Scan chat for activated entries ──
 
-  app.get<{ Params: { chatId: string }; Querystring: { live?: string } }>("/scan/:chatId", async (req, reply) => {
+  app.get<{ Params: { chatId: string }; Querystring: { live?: string } }>("/scan/:chatId", async (req) => {
     const { chatId } = req.params;
     // The cached snapshot below records what was injected into the *last*
     // generation. A caller that needs to know what the *next* generation will

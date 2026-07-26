@@ -6,6 +6,7 @@
 export * from "./types/tts.js";
 export * from "./types/chat.js";
 export * from "./types/author-notes.js";
+export * from "./types/spotify.js";
 export * from "./types/character.js";
 export * from "./types/lorebook.js";
 export * from "./types/prompt.js";
@@ -15,13 +16,11 @@ export * from "./types/game-state.js";
 export * from "./types/combat-encounter.js";
 export * from "./types/scene.js";
 export * from "./types/scene-preview.js";
-export * from "./types/vn.js";
 export * from "./types/persona.js";
 export * from "./types/regex.js";
 export * from "./types/export.js";
 export * from "./types/haptic.js";
 export * from "./types/theme.js";
-export * from "./types/extension.js";
 export * from "./types/chat-preset.js";
 export * from "./types/game.js";
 export * from "./types/sidecar.js";
@@ -35,6 +34,8 @@ export * from "./types/conversation-call.js";
 export * from "./types/noodle.js";
 export * from "./types/spatial-context.js";
 export * from "./types/capability-runtime.js";
+export * from "./types/localization.js";
+export * from "./types/personal-extension.js";
 
 // Schemas
 export * from "./schemas/chat.schema.js";
@@ -49,18 +50,18 @@ export * from "./schemas/regex.schema.js";
 export * from "./schemas/custom-emoji.schema.js";
 export * from "./schemas/custom-sticker.schema.js";
 export * from "./schemas/theme.schema.js";
-export * from "./schemas/extension.schema.js";
 export * from "./schemas/app-settings.schema.js";
 export * from "./schemas/conversation-call.schema.js";
 export * from "./schemas/noodle.schema.js";
 export * from "./schemas/spatial-context.schema.js";
 export * from "./schemas/capability-package.schema.js";
+export * from "./schemas/personal-extension.schema.js";
 export * from "./schemas/folder.schema.js";
+export * from "./schemas/scene-analysis.schema.js";
 
 // Constants
 export * from "./constants/providers.js";
 export * from "./constants/defaults.js";
-export * from "./constants/chat-modes.js";
 export * from "./constants/chat-mode-capabilities.js";
 export * from "./constants/model-lists.js"; // also exports IMAGE_GENERATION_SOURCES
 export * from "./constants/agent-prompts.js";
@@ -79,16 +80,26 @@ export * from "./constants/conversation-prompt.js";
 export * from "./constants/game-prompt.js";
 export * from "./constants/achievements.js";
 export * from "./constants/tracker-custom-field-icons.js";
+export * from "./constants/docs-languages.js";
 
 // Feature registries
 export * from "./features/agents/agent-manifest.types.js";
-export * from "./features/agents/agent-registry.js";
+export {
+  BUILT_IN_AGENT_MANIFESTS,
+  isBuiltInAgentRuntimeDisabled,
+} from "./features/agents/agent-registry.js";
 export * from "./features/function-calls/tool-definitions.js";
 export * from "./features/folder-packages/manifest-package.js";
 
 // Turn-game framework (UNO and future turn-based games)
 export * from "./features/turn-games/engine.types.js";
-export * from "./features/turn-games/registry.js";
+export {
+  registerTurnGameEngine,
+  resetTurnGameRegistry,
+  getTurnGameEngine,
+  listTurnGames,
+  type TurnGameSummary,
+} from "./features/turn-games/registry.js";
 
 // Tactical (grid) combat for Game Mode (classic combat's alternative style)
 export * from "./features/tactical-combat/index.js";
@@ -105,8 +116,10 @@ export * from "./utils/lorebook-keyword-matching.js";
 export * from "./utils/regex-safety.js";
 export * from "./utils/game-state-text.js";
 export * from "./utils/custom-tracker-fields.js";
+export * from "./utils/illustrator-generation-count.js";
 export * from "./utils/tracker-field-locks.js";
 export * from "./utils/chat-summary-entries.js";
+export * from "./utils/chat-summary-prompt-settings.js";
 export * from "./utils/chat-persona.js";
 export * from "./utils/quest-state.js";
 export * from "./utils/quote-format.js";
@@ -118,8 +131,10 @@ export * from "./utils/lorebook-folder-tree.js";
 export * from "./utils/text-matching.js";
 export * from "./utils/speaker-segments.js";
 export * from "./utils/sprite-labels.js";
+export * from "./utils/managed-generation-parameters.js";
 export * from "./utils/conversation-presence.js";
 export * from "./utils/noodle-mentions.js";
 export * from "./utils/noodle-polls.js";
+export * from "./utils/noodle-post-images.js";
 export * from "./utils/noodle-interactions.js";
 export * from "./utils/spatial-context.js";

@@ -6,11 +6,13 @@
 
 import { createHash, createHmac, randomBytes } from "crypto";
 import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { inflateRawSync } from "zlib";
 import { DATA_DIR } from "../../utils/data-dir.js";
 import { newId } from "../../utils/id-generator.js";
 import {
+  COMFYUI_PLACEHOLDER_REFERENCE_BASE64,
+  buildComfyUiLoraWorkflowReplacements,
   DEFAULT_AUTOMATIC1111_DEFAULTS,
   DEFAULT_COMFYUI_DEFAULTS,
   DEFAULT_NOVELAI_DEFAULTS,
@@ -29,10 +31,12 @@ import { logger, logDebugOverride } from "../../lib/logger.js";
 import { assertInsideDir, normalizeLoopbackUrl, safeFetch, validateOutboundUrl } from "../../utils/security.js";
 import { notifyGenerationFallback, type GenerationFallbackNotifier } from "../generation/fallback-notification.js";
 import {
-  buildVeniceApiUrl,
-  buildVeniceImageRequest,
-  parseVeniceImageResponse,
-} from "./venice-image.js";
+  COMFYUI_MAX_REFERENCE_IMAGES,
+  findMissingComfyReferenceSlots,
+  numberedComfyReferencePlaceholder,
+} from "./comfyui-reference-placeholders.js";
+import { buildVeniceApiUrl, buildVeniceImageRequest, parseVeniceImageResponse } from "./venice-image.js";
+import { buildAtlasCloudImageRequest, runAtlasCloudPrediction } from "../media/atlas-cloud.js";
 
 // sharp is an optional native module (no prebuilds on some platforms like Termux).
 // Lazy-load so the server boots even when sharp is missing. The Draw Things img2img
@@ -153,6 +157,7 @@ const EXPLICIT_IMAGE_SOURCES = new Set([
   "horde",
   "xai",
   "venice",
+  "atlas",
   "comfyui",
   "automatic1111",
   "runpod_comfyui",
@@ -234,6 +239,8 @@ export async function generateImage(
           return generateXAI(normalizedBaseUrl, apiKey, scopedRequest);
         case "venice":
           return generateVenice(normalizedBaseUrl, apiKey, scopedRequest);
+        case "atlas":
+          return generateAtlasCloudImage(normalizedBaseUrl, apiKey, scopedRequest);
         case "comfyui":
           return generateComfyUI(normalizedBaseUrl, scopedRequest);
         case "runpod_comfyui": {
@@ -316,6 +323,58 @@ export function saveImageToDisk(chatId: string, base64: string, ext: string): st
     throw error;
   }
   return `${chatId}/${filename}`;
+}
+
+export function removeSavedImageFromDisk(filePath: string): void {
+  const fullPath = assertInsideDir(GALLERY_DIR, join(GALLERY_DIR, filePath));
+  try {
+    unlinkSync(fullPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+export type StagedGalleryImage = {
+  filePath: string;
+  promote: () => void;
+  compensate: () => void;
+};
+
+/** Stage provider output without making it visible in the gallery. */
+export function stageImageToDisk(chatId: string, base64: string, ext: string): StagedGalleryImage {
+  const filename = `${newId()}.${ext}`;
+  const relativePath = `${chatId}/${filename}`;
+  const finalPath = assertInsideDir(GALLERY_DIR, join(GALLERY_DIR, relativePath));
+  const stagingDir = assertInsideDir(GALLERY_DIR, join(GALLERY_DIR, ".staging", "noodle"));
+  const stagedPath = assertInsideDir(stagingDir, join(stagingDir, `${filename}.${process.pid}.${Date.now()}.tmp`));
+  mkdirSync(stagingDir, { recursive: true });
+  try {
+    writeFileSync(stagedPath, Buffer.from(base64, "base64"));
+  } catch (error) {
+    try {
+      if (existsSync(stagedPath)) unlinkSync(stagedPath);
+    } catch {
+      /* best-effort cleanup */
+    }
+    throw error;
+  }
+
+  return {
+    filePath: relativePath,
+    promote() {
+      mkdirSync(dirname(finalPath), { recursive: true });
+      renameSync(stagedPath, finalPath);
+    },
+    compensate() {
+      for (const path of [stagedPath, finalPath]) {
+        try {
+          if (existsSync(path)) unlinkSync(path);
+        } catch {
+          /* best-effort compensation */
+        }
+      }
+    },
+  };
 }
 
 // ── Provider Implementations ──
@@ -969,6 +1028,34 @@ async function generateVenice(baseUrl: string, apiKey: string, request: ImageGen
     throw new Error("Venice image generation returned invalid JSON");
   }
   return parseVeniceImageResponse(response);
+}
+
+async function generateAtlasCloudImage(
+  baseUrl: string,
+  apiKey: string,
+  request: ImageGenRequest,
+): Promise<ImageGenResult> {
+  const reference = openAIReferenceImages(request)[0];
+  const body = buildAtlasCloudImageRequest({
+    model: request.model ?? "",
+    prompt: request.prompt,
+    width: request.width,
+    height: request.height,
+    referenceImageDataUrl: reference ? imageDataUrlFromReference(reference) : undefined,
+  });
+  logDebugOverride(
+    request.debugMode === true,
+    "[debug/image/atlas-cloud] final request payload:\n%s",
+    JSON.stringify(body, null, 2),
+  );
+  const outputUrl = await runAtlasCloudPrediction({
+    baseUrl,
+    apiKey,
+    kind: "image",
+    body,
+    signal: imageRequestSignal(request),
+  });
+  return downloadImageUrl(outputUrl, false, request.signal);
 }
 
 async function generateNanoGPT(baseUrl: string, apiKey: string, request: ImageGenRequest): Promise<ImageGenResult> {
@@ -1713,9 +1800,14 @@ async function generateNovelAI(baseUrl: string, apiKey: string, request: ImageGe
     model,
   );
   const seed = resolveSeed(request.imageDefaults);
-  const styleReferenceImage = isNovelAiPreciseReferenceModel(model) && defaults.styleReferenceImage
-    ? collectNovelAiReferenceImages({ ...request, referenceImage: defaults.styleReferenceImage, referenceImages: [] })[0]
-    : undefined;
+  const styleReferenceImage =
+    isNovelAiPreciseReferenceModel(model) && defaults.styleReferenceImage
+      ? collectNovelAiReferenceImages({
+          ...request,
+          referenceImage: defaults.styleReferenceImage,
+          referenceImages: [],
+        })[0]
+      : undefined;
   const characterReferenceImages = collectNovelAiReferenceImages(request)
     .filter((reference) => reference !== styleReferenceImage)
     .slice(0, styleReferenceImage ? 15 : 16);
@@ -2056,15 +2148,121 @@ function openRouterAspectRatio(width?: number, height?: number): string | null {
   )[0];
 }
 
-function openRouterModalities(model?: string): string[] {
+export function openRouterModalities(model?: string): string[] {
   const lower = model?.trim().toLowerCase() ?? "";
-  if (lower.startsWith("black-forest-labs/") || lower.startsWith("sourceful/") || lower.startsWith("recraft/")) {
+  if (
+    lower.startsWith("black-forest-labs/") ||
+    lower.startsWith("sourceful/") ||
+    lower.startsWith("recraft/") ||
+    lower.startsWith("krea/")
+  ) {
     return ["image"];
   }
   return ["image", "text"];
 }
 
+export function usesOpenRouterImagesApi(model?: string): boolean {
+  return model?.trim().toLowerCase().startsWith("krea/") === true;
+}
+
+export function openRouterImagesUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  try {
+    const url = new URL(trimmed);
+    const path = url.pathname.replace(/\/+$/, "");
+    if (/\/chat\/completions$/i.test(path)) {
+      url.pathname = path.replace(/\/chat\/completions$/i, "/images");
+    } else if (!/\/images$/i.test(path)) {
+      url.pathname =
+        path === "" || path === "/" ? "/api/v1/images" : path.endsWith("/api") ? `${path}/v1/images` : `${path}/images`;
+    }
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return `${trimmed}/images`;
+  }
+}
+
+export function buildOpenRouterImagesRequest(request: ImageGenRequest): Record<string, unknown> {
+  const prompt = request.negativePrompt
+    ? `${request.prompt}\n\nAvoid in the image: ${request.negativePrompt}`
+    : request.prompt;
+  const body: Record<string, unknown> = {
+    model: request.model || "krea/krea-2-medium",
+    prompt,
+    resolution: "1K",
+  };
+  const aspectRatio = openRouterAspectRatio(request.width, request.height);
+  if (aspectRatio) body.aspect_ratio = aspectRatio;
+
+  const references = request.referenceImages ?? (request.referenceImage ? [request.referenceImage] : []);
+  if (references.length > 0) {
+    body.input_references = references.slice(0, 1).map((reference) => ({
+      type: "image_url",
+      image_url: { url: imageDataUrlFromReference(reference) },
+    }));
+  }
+  return body;
+}
+
+async function generateOpenRouterImageApi(
+  baseUrl: string,
+  apiKey: string,
+  request: ImageGenRequest,
+): Promise<ImageGenResult> {
+  const body = buildOpenRouterImagesRequest(request);
+  logDebugOverride(
+    request.debugMode === true,
+    "[debug/image/openrouter-images] final request payload:\n%s",
+    JSON.stringify(
+      {
+        ...body,
+        ...(Array.isArray(body.input_references)
+          ? { input_references: `[${body.input_references.length} reference image(s)]` }
+          : {}),
+      },
+      null,
+      2,
+    ),
+  );
+  const resp = await imageFetch(
+    openRouterImagesUrl(baseUrl),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: imageRequestSignal(request),
+    },
+    { allowLocal: request.allowLocalUrls },
+  );
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "Unknown error");
+    throw new Error(`OpenRouter Images API failed (${resp.status}): ${sanitizeErrorText(errText)}`);
+  }
+
+  const data = (await resp.json()) as {
+    data?: Array<{ b64_json?: string; image_base64?: string; url?: string; media_type?: string }>;
+  };
+  const result = data.data?.[0];
+  const base64 = result?.b64_json ?? result?.image_base64;
+  if (base64) {
+    const mimeType = normalizeImageMimeType(result?.media_type) ?? detectImageMimeType(base64) ?? "image/png";
+    return { base64, mimeType, ext: imageExtensionFromMimeType(mimeType) };
+  }
+  if (result?.url) return downloadImageUrl(result.url, request.allowLocalUrls, request.signal);
+  throw new Error("No image data in OpenRouter Images API response");
+}
+
 async function generateOpenRouter(baseUrl: string, apiKey: string, request: ImageGenRequest): Promise<ImageGenResult> {
+  if (usesOpenRouterImagesApi(request.model)) {
+    return generateOpenRouterImageApi(baseUrl, apiKey, request);
+  }
+
   const body: Record<string, unknown> = {
     model: request.model || "google/gemini-2.5-flash-image",
     messages: [{ role: "user", content: buildChatImageMessageContent(request) }],
@@ -2259,9 +2457,6 @@ const DEFAULT_COMFYUI_WORKFLOW: Record<string, unknown> = {
   },
 };
 
-const COMFYUI_PLACEHOLDER_REFERENCE_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
-const COMFYUI_MAX_REFERENCE_IMAGES = 4;
 const COMFYUI_OUTPUT_FILE_KEYS = ["gifs", "images"] as const;
 
 interface ComfyUiOutputFile {
@@ -2432,13 +2627,6 @@ function collectComfyReferenceImages(request: ImageGenRequest, defaults: ComfyUi
   return defaults.uploadPlaceholderOnMissingReference ? [COMFYUI_PLACEHOLDER_REFERENCE_BASE64] : [];
 }
 
-function numberedComfyReferencePlaceholder(
-  baseName: "reference_image" | "reference_image_name",
-  index: number,
-): string {
-  return `%${baseName}_${String(index + 1).padStart(2, "0")}%`;
-}
-
 async function generateComfyUI(baseUrl: string, request: ImageGenRequest): Promise<ImageGenResult> {
   const base = baseUrl.replace(/\/+$/, "");
   const defaults = resolveComfyUiDefaults(request);
@@ -2474,11 +2662,13 @@ async function generateComfyUI(baseUrl: string, request: ImageGenRequest): Promi
     "%denoising_strength%": defaults.denoisingStrength,
     "%clip_skip%": defaults.clipSkip ?? 0,
   };
+  Object.assign(replacements, buildComfyUiLoraWorkflowReplacements(defaults.loras));
   if (request.model) {
     replacements["%model%"] = request.model;
   }
   const workflowJson = JSON.stringify(workflow);
   const references = collectComfyReferenceImages(request, defaults);
+  let placeholderUploadedName: string | undefined;
   for (let i = 0; i < references.length; i++) {
     const reference = references[i]!;
     const referenceBase64 = decodeReferenceImage(reference).base64;
@@ -2490,8 +2680,26 @@ async function generateComfyUI(baseUrl: string, request: ImageGenRequest): Promi
 
     if (workflowJson.includes(namePlaceholder) || (i === 0 && workflowJson.includes("%reference_image_name%"))) {
       const uploadedName = await uploadComfyReferenceImage(base, reference, request.signal);
+      if (reference === COMFYUI_PLACEHOLDER_REFERENCE_BASE64) placeholderUploadedName = uploadedName;
       replacements[namePlaceholder] = uploadedName;
       if (i === 0) replacements["%reference_image_name%"] = uploadedName;
+    }
+  }
+  if (defaults.uploadPlaceholderOnMissingReference) {
+    for (const index of findMissingComfyReferenceSlots(workflowJson, "reference_image", references.length)) {
+      const placeholder = numberedComfyReferencePlaceholder("reference_image", index);
+      logger.debug("Backfilled ComfyUI reference slot %s with the placeholder image", placeholder);
+      replacements[placeholder] = COMFYUI_PLACEHOLDER_REFERENCE_BASE64;
+    }
+    for (const index of findMissingComfyReferenceSlots(workflowJson, "reference_image_name", references.length)) {
+      const placeholder = numberedComfyReferencePlaceholder("reference_image_name", index);
+      placeholderUploadedName ??= await uploadComfyReferenceImage(
+        base,
+        COMFYUI_PLACEHOLDER_REFERENCE_BASE64,
+        request.signal,
+      );
+      logger.debug("Backfilled ComfyUI reference slot %s with the uploaded placeholder", placeholder);
+      replacements[placeholder] = placeholderUploadedName;
     }
   }
   const resolvedWorkflow = replaceComfyUiPlaceholders(workflow, replacements);

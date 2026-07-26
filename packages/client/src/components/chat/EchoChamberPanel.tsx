@@ -28,6 +28,8 @@ import {
   getEchoChamberMessageInterval,
   resolveEchoChamberPersistedBaseline,
 } from "../../lib/echo-chamber-queue";
+import { resolveEchoChamberTopLayout } from "../../lib/echo-chamber-layout";
+import { useTranslation as useUiTranslation } from "react-i18next";
 
 const NAME_COLORS = [
   "text-red-400",
@@ -51,14 +53,17 @@ const WIDGET_BAR_H = 76; // top HUD toolbar: py-2 (16px) + widget buttons h-[3.7
 const INPUT_BOX_H = 72; // bottom chat input area height
 const HUD_EDGE_GAP = 16; // Aligns with the roleplay HUD edge padding.
 const FLOATING_EDGE_GAP = 16;
+const FLOATING_PANEL_STACK_GAP = 8;
 const TOP_BUTTON_GAP = 6; // Matches the tracker panel gap below the top controls.
 const DESKTOP_PANEL_WIDTH = 236;
+const DEFAULT_DESKTOP_PANEL_MAX_HEIGHT = 352;
 const MIN_PANEL_WIDTH = 176;
 const MIN_PANEL_HEIGHT = 96;
 const RESIZE_KEYBOARD_STEP = 24;
 const ROLEPLAY_AREA_SELECTOR = ".rpg-chat-area";
 const ROLEPLAY_TOP_ANCHOR_SELECTOR = '[data-tracker-panel-anchor="roleplay-hud"]';
 const ROLEPLAY_TOP_RIGHT_CONTROLS_SELECTOR = '[data-roleplay-top-controls="right"]';
+const TRACKER_PANEL_SELECTOR_PREFIX = '[data-component="TrackerDataSidebarDesktop.';
 
 interface EchoChamberPanelProps {
   hiddenOnMobile?: boolean;
@@ -96,6 +101,10 @@ function getDesktopAlignmentElement(isLeft: boolean) {
     : findVisibleElement(ROLEPLAY_TOP_RIGHT_CONTROLS_SELECTOR);
 }
 
+function getDesktopTrackerPanel(isLeft: boolean) {
+  return document.querySelector<HTMLElement>(`${TRACKER_PANEL_SELECTOR_PREFIX}${isLeft ? "left" : "right"}"]`);
+}
+
 function getTopChromeBottomOffset(containerRect: DOMRect, alignmentRect: DOMRect | null) {
   const candidates: number[] = [];
   const anchors = Array.from(document.querySelectorAll<HTMLElement>(ROLEPLAY_TOP_ANCHOR_SELECTOR));
@@ -108,17 +117,39 @@ function getTopChromeBottomOffset(containerRect: DOMRect, alignmentRect: DOMRect
   return candidates.length > 0 ? Math.max(TOP_BUTTON_GAP, ...candidates) : WIDGET_BAR_H + TOP_BUTTON_GAP;
 }
 
-function getDesktopPanelPosition(isTop: boolean, isLeft: boolean): CSSProperties {
+function getDesktopPanelPosition(isTop: boolean, isLeft: boolean, stackBelowTracker: boolean): CSSProperties {
   const containerRect = getRoleplayAreaRect();
   const alignmentElement = getDesktopAlignmentElement(isLeft);
   const alignmentRect = alignmentElement ? readVisibleRect(alignmentElement) : null;
-  const edgeOffset = alignmentRect && containerRect ? Math.max(0, Math.round(alignmentRect.left - containerRect.left)) : null;
+  const trackerPanel = isTop && stackBelowTracker ? getDesktopTrackerPanel(isLeft) : null;
+  const edgeOffset =
+    trackerPanel && containerRect
+      ? Math.max(0, Math.round(trackerPanel.offsetLeft - containerRect.left))
+      : alignmentRect && containerRect
+        ? Math.max(0, Math.round(alignmentRect.left - containerRect.left))
+        : null;
   const rightEdgeOffset =
-    alignmentRect && containerRect ? Math.max(0, Math.round(containerRect.right - alignmentRect.right)) : null;
-  const topOffset = isTop && containerRect ? getTopChromeBottomOffset(containerRect, alignmentRect) : undefined;
+    trackerPanel && containerRect
+      ? Math.max(0, Math.round(containerRect.right - trackerPanel.offsetLeft - trackerPanel.offsetWidth))
+      : alignmentRect && containerRect
+        ? Math.max(0, Math.round(containerRect.right - alignmentRect.right))
+        : null;
+  const baseTop = isTop && containerRect ? getTopChromeBottomOffset(containerRect, alignmentRect) : undefined;
+  const topLayout =
+    baseTop !== undefined && containerRect
+      ? resolveEchoChamberTopLayout({
+          baseTop,
+          containerTop: containerRect.top,
+          containerBottom: containerRect.bottom,
+          viewportBottom: window.innerHeight,
+          bottomClearance: INPUT_BOX_H + FLOATING_EDGE_GAP,
+          trackerBottom: trackerPanel ? trackerPanel.offsetTop + trackerPanel.offsetHeight : null,
+          stackGap: FLOATING_PANEL_STACK_GAP,
+        })
+      : null;
 
   return {
-    ...(topOffset !== undefined && { top: topOffset }),
+    ...(topLayout && { top: topLayout.top, maxHeight: topLayout.maxHeight }),
     ...(!isTop && { bottom: INPUT_BOX_H + FLOATING_EDGE_GAP }),
     ...(isLeft && {
       left: edgeOffset !== null ? `${edgeOffset}px` : `calc(${HUD_EDGE_GAP}px + var(--tracker-panel-hud-clear-left, 0px))`,
@@ -156,10 +187,14 @@ function CornerPicker({ current, onChange }: { current: EchoChamberSide; onChang
 }
 
 export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelProps) {
+  const { t: localizeUi } = useUiTranslation();
   const echoChamberSide = useUIStore((s) => s.echoChamberSide);
   const setEchoChamberSide = useUIStore((s) => s.setEchoChamberSide);
   const echoChamberOpen = useUIStore((s) => s.echoChamberOpen);
   const toggleEchoChamber = useUIStore((s) => s.toggleEchoChamber);
+  const trackerPanelEnabled = useUIStore((s) => s.trackerPanelEnabled);
+  const trackerPanelOpen = useUIStore((s) => s.trackerPanelOpen);
+  const trackerPanelSide = useUIStore((s) => s.trackerPanelSide);
   const echoMessages = useAgentStore((s) => s.echoMessages);
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -380,8 +415,10 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
     // Desktop: position within the chat area container (absolute, not fixed)
     const isTop = echoChamberSide.startsWith("top");
     const isLeft = echoChamberSide.endsWith("left");
+    const stackBelowTracker =
+      isTop && trackerPanelEnabled && trackerPanelOpen && trackerPanelSide === (isLeft ? "left" : "right");
     const update = () => {
-      setPosStyle(getDesktopPanelPosition(isTop, isLeft));
+      setPosStyle(getDesktopPanelPosition(isTop, isLeft, stackBelowTracker));
     };
 
     update();
@@ -397,13 +434,22 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
         document.querySelectorAll<HTMLElement>(ROLEPLAY_TOP_RIGHT_CONTROLS_SELECTOR),
       );
       const huds = Array.from(document.querySelectorAll<HTMLElement>(".rpg-hud"));
-      const targets = [...roleplayAreas, ...topAnchors, ...topRightControls, ...huds];
+      const trackerPanels = stackBelowTracker
+        ? Array.from(
+            document.querySelectorAll<HTMLElement>(`${TRACKER_PANEL_SELECTOR_PREFIX}${isLeft ? "left" : "right"}"]`),
+          )
+        : [];
+      const targets = [...roleplayAreas, ...topAnchors, ...topRightControls, ...huds, ...trackerPanels];
       targets.forEach((target) => {
         if (observedTargets.has(target)) return;
         observer.observe(target);
         observedTargets.add(target);
       });
-      return roleplayAreas.length > 0 && (isLeft ? huds.length > 0 : topRightControls.length > 0);
+      return (
+        roleplayAreas.length > 0 &&
+        (isLeft ? huds.length > 0 : topRightControls.length > 0) &&
+        (!stackBelowTracker || trackerPanels.length > 0)
+      );
     };
     function scheduleUpdate() {
       if (frame) window.cancelAnimationFrame(frame);
@@ -428,7 +474,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
       discoveryObserver?.disconnect();
       window.removeEventListener("resize", scheduleUpdate);
     };
-  }, [echoEnabled, echoChamberSide]);
+  }, [echoEnabled, echoChamberSide, trackerPanelEnabled, trackerPanelOpen, trackerPanelSide]);
 
   useEffect(() => {
     if (!echoEnabled || (isMobile && hiddenOnMobile)) return;
@@ -449,6 +495,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
   if (!echoChamberOpen) {
     const collapsedStyle = { ...posStyle };
     delete collapsedStyle.width;
+    delete collapsedStyle.maxHeight;
     return (
       <button
         type="button"
@@ -459,15 +506,13 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
           "text-[var(--marinara-chat-chrome-button-text)] transition-colors hover:text-[var(--marinara-chat-chrome-button-text-hover)]",
         )}
         style={collapsedStyle}
-        title="Open Echo Chamber"
+        title={localizeUi("ui.chat.echochamberpanel.openEchoChamber")}
       >
         <span className="relative flex h-1.5 w-1.5 shrink-0">
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-60" />
           <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
         </span>
-        <MessageCircle size="0.75rem" />
-        Echo
-        {visibleMessages.length > 0 && (
+        <MessageCircle size="0.75rem" />{localizeUi("ui.chat.echochamberpanel.echo")}{visibleMessages.length > 0 && (
           <span className="rounded-full bg-[var(--marinara-chat-chrome-highlight-bg)] px-1.5 py-0.5 text-[0.5625rem] font-normal text-[var(--marinara-chat-chrome-panel-muted)]">
             {visibleMessages.length}
           </span>
@@ -475,6 +520,15 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
       </button>
     );
   }
+
+  const availableHeight = typeof posStyle.maxHeight === "number" ? posStyle.maxHeight : null;
+  const expandedPanelStyle: CSSProperties = {
+    ...posStyle,
+    ...(availableHeight !== null && {
+      maxHeight: Math.min(availableHeight, panelSize?.height ?? DEFAULT_DESKTOP_PANEL_MAX_HEIGHT),
+    }),
+    ...(panelSize && { width: panelSize.width, height: panelSize.height }),
+  };
 
   return (
     <div
@@ -485,7 +539,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
         "pointer-events-auto max-md:w-auto md:w-[14.75rem]",
         !panelSize && "max-md:max-h-28 md:max-h-[22rem]",
       )}
-      style={{ ...posStyle, ...(panelSize && { width: panelSize.width, height: panelSize.height }) }}
+      style={expandedPanelStyle}
     >
       {/* Header — live dot, corner picker, close */}
       <div className="flex items-center justify-between px-2 py-1">
@@ -493,9 +547,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
           <span className="relative flex h-1.5 w-1.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-60" />
             <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
-          </span>
-          Echo
-          {visibleMessages.length > 0 && (
+          </span>{localizeUi("ui.chat.echochamberpanel.echo")}{visibleMessages.length > 0 && (
             <span className="ml-0.5 text-[0.5625rem] font-normal text-[var(--marinara-chat-chrome-panel-muted)]">
               {visibleMessages.length}
             </span>
@@ -505,7 +557,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
           <button
             onClick={toggleEchoChamber}
             className="rounded p-0.5 text-[var(--marinara-chat-chrome-button-text)] transition-colors hover:bg-[var(--marinara-chat-chrome-highlight-bg-hover)] hover:text-[var(--marinara-chat-chrome-button-text-hover)]"
-            title="Collapse Echo Chamber"
+            title={localizeUi("ui.chat.echochamberpanel.collapseEchoChamber")}
           >
             <ChevronDown size="0.5625rem" />
           </button>
@@ -515,7 +567,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
               void retryAgents(activeChatId, ["echo-chamber"]);
             }}
             disabled={echoRetryBusy}
-            title={echoRetryBusy ? "A reply or agent is already running" : "Re-run Echo Chamber"}
+            title={echoRetryBusy ?localizeUi("ui.chat.echochamberpanel.aReplyOrAgentIsAlreadyRunning") :localizeUi("ui.chat.echochamberpanel.reRunEchoChamber")}
             className="rounded p-0.5 text-[var(--marinara-chat-chrome-button-text)] transition-colors hover:bg-[var(--marinara-chat-chrome-highlight-bg-hover)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] disabled:opacity-30 disabled:cursor-not-allowed"
           >
             <RefreshCw size="0.5625rem" className={echoRetryBusy ? "animate-spin" : ""} />
@@ -534,7 +586,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
                 }
               }}
               className="rounded p-0.5 text-[var(--marinara-chat-chrome-button-text)] transition-colors hover:bg-[var(--marinara-chat-chrome-highlight-bg-hover)] hover:text-[var(--marinara-chat-chrome-button-text-hover)]"
-              title="Clear messages"
+              title={localizeUi("ui.chat.echochamberpanel.clearMessages")}
             >
               <Trash2 size="0.5625rem" />
             </button>
@@ -549,9 +601,7 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
       {/* Scrollable message area */}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-1.5 scrollbar-thin">
         {visibleMessages.length === 0 ? (
-          <p className="py-1.5 text-center text-[0.625rem] text-[var(--marinara-chat-chrome-panel-muted)]">
-            Waiting for reactions…
-          </p>
+          <p className="py-1.5 text-center text-[0.625rem] text-[var(--marinara-chat-chrome-panel-muted)]">{localizeUi("ui.chat.echochamberpanel.waitingForReactions")}</p>
         ) : (
           <div className="flex flex-col gap-0.5">
             {visibleMessages.map((msg, i) => (
@@ -570,8 +620,8 @@ export function EchoChamberPanel({ hiddenOnMobile = false }: EchoChamberPanelPro
       </div>
       <button
         type="button"
-        aria-label="Resize Echo Chamber"
-        title="Drag to resize Echo Chamber"
+        aria-label={localizeUi("ui.chat.echochamberpanel.resizeEchoChamber")}
+        title={localizeUi("ui.chat.echochamberpanel.dragToResizeEchoChamber")}
         className={cn(
           "absolute z-20 flex h-7 w-7 touch-none items-center justify-center rounded-md border border-[var(--marinara-chat-chrome-button-border)] bg-[var(--marinara-chat-chrome-button-bg)] text-[var(--marinara-chat-chrome-button-text)] shadow-md transition-colors hover:border-[var(--marinara-chat-chrome-button-border-hover)] hover:bg-[var(--marinara-chat-chrome-button-bg-hover)] hover:text-[var(--marinara-chat-chrome-button-text-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)] md:h-6 md:w-6",
           resizeFromLeft ? "-left-2 cursor-nesw-resize" : "-right-2 cursor-nwse-resize",

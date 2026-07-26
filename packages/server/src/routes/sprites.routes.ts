@@ -6,7 +6,7 @@ import AdmZip from "adm-zip";
 import { execFile } from "child_process";
 import { existsSync, mkdirSync, createReadStream, readdirSync, unlinkSync, statSync, readFileSync } from "fs";
 import { randomUUID } from "crypto";
-import { writeFile, mkdir, readdir, unlink, copyFile, rm, readFile, mkdtemp } from "fs/promises";
+import { writeFile, mkdir, unlink, copyFile, rm, readFile, mkdtemp } from "fs/promises";
 import { tmpdir } from "os";
 import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "path";
 import { fileURLToPath } from "url";
@@ -161,6 +161,7 @@ type VideoGenerationConnection = {
   model?: string | null;
   videoGenerationSource?: string | null;
   videoService?: string | null;
+  comfyuiWorkflow?: string | null;
   defaultParameters?: string | null;
 };
 
@@ -347,7 +348,9 @@ function resolveVideoConnection(connection: VideoGenerationConnection) {
   const isXaiVideo = source === "xai" || serviceHint === "xai";
   const isGoogleVeoVideo = source === "google_veo" || serviceHint === "google_veo";
   const isOpenRouterVideo = source === "openrouter" || serviceHint === "openrouter";
+  const isAtlasVideo = source === "atlas" || serviceHint === "atlas";
   const isSeedanceVideo = source === "seedance" || serviceHint === "seedance";
+  const isComfyUiVideo = source === "comfyui" || serviceHint === "comfyui";
   return {
     source,
     serviceHint,
@@ -359,9 +362,13 @@ function resolveVideoConnection(connection: VideoGenerationConnection) {
           ? "https://generativelanguage.googleapis.com/v1beta"
           : isOpenRouterVideo
             ? "https://openrouter.ai/api/v1"
-            : isSeedanceVideo
-              ? "https://api.seedance2.ai"
-              : "https://generativelanguage.googleapis.com/v1beta"),
+            : isAtlasVideo
+              ? "https://api.atlascloud.ai/api/v1"
+              : isSeedanceVideo
+                ? "https://api.seedance2.ai"
+                : isComfyUiVideo
+                  ? "http://127.0.0.1:8188"
+                  : "https://generativelanguage.googleapis.com/v1beta"),
     model:
       connection.model ||
       (isXaiVideo
@@ -370,18 +377,28 @@ function resolveVideoConnection(connection: VideoGenerationConnection) {
           ? "veo-3.1-generate-preview"
           : isOpenRouterVideo
             ? "google/veo-3.1"
-            : isSeedanceVideo
-              ? "seedance-2-0"
-              : "gemini-omni-flash-preview"),
+            : isAtlasVideo
+              ? "google/veo3.1/text-to-video"
+              : isSeedanceVideo
+                ? "seedance-2-0"
+                : isComfyUiVideo
+                  ? ""
+                  : "gemini-omni-flash-preview"),
     resolution: isXaiVideo
       ? videoDefaults.xai.resolution
       : isGoogleVeoVideo
         ? videoDefaults.googleVeo.resolution
         : isOpenRouterVideo
           ? videoDefaults.openrouter.resolution
-          : isSeedanceVideo
-            ? videoDefaults.seedance.resolution
-            : undefined,
+          : isAtlasVideo
+            ? videoDefaults.atlas.resolution
+            : isSeedanceVideo
+              ? videoDefaults.seedance.resolution
+              : isComfyUiVideo
+                ? videoDefaults.comfyui.resolution
+                : undefined,
+    comfyWorkflow: connection.comfyuiWorkflow || undefined,
+    comfyLoras: isComfyUiVideo ? videoDefaults.comfyui.loras : [],
     publicReferenceUpload: resolveVideoReferencePublicUploadOptions(isSeedanceVideo, videoDefaults.seedance),
   };
 }
@@ -1136,7 +1153,7 @@ export async function spritesRoutes(app: FastifyInstance) {
    * GET /api/sprites/:characterId
    * List all sprite expressions for a character.
    */
-  app.get<{ Params: { characterId: string } }>("/:characterId", async (req, reply) => {
+  app.get<{ Params: { characterId: string } }>("/:characterId", async (req) => {
     const { characterId } = req.params;
     return listSpriteInfos(characterId);
   });
@@ -1770,6 +1787,8 @@ export async function spritesRoutes(app: FastifyInstance) {
                   durationSeconds,
                   aspectRatio: ANIMATED_EXPRESSION_ASPECT_RATIO,
                   resolution: resolved.resolution,
+                  comfyWorkflow: resolved.comfyWorkflow,
+                  comfyLoras: resolved.comfyLoras,
                   referenceImage,
                   publicReferenceUpload: resolved.publicReferenceUpload,
                   fallback: videoFallback,

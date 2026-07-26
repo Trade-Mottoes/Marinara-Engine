@@ -12,7 +12,14 @@ import {
   personaGroups,
 } from "../../db/schema/index.js";
 import { newId, now } from "../../utils/id-generator.js";
-import { PROFESSOR_MARI_ID, type CharacterData, type PersonaCardSnapshot } from "@marinara-engine/shared";
+import {
+  PROFESSOR_MARI_ID,
+  characterBookSchema,
+  characterExtensionsSchema,
+  type CharacterData,
+  type PersonaCardSnapshot,
+  type UpdateCharacterInput,
+} from "@marinara-engine/shared";
 import { normalizeTimestampOverrides, type TimestampOverrides } from "../import/import-timestamps.js";
 import { toPaginatedList } from "../../utils/list-pagination.js";
 
@@ -45,26 +52,44 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function mergeNestedRecord(current: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      delete merged[key];
+    } else if (isRecord(value) && isRecord(merged[key])) {
+      merged[key] = mergeNestedRecord(merged[key], value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+type CharacterDataUpdate = Partial<CharacterData> | UpdateCharacterInput["data"];
+const defaultCharacterExtensions = characterExtensionsSchema.parse({});
+const defaultCharacterBook = characterBookSchema.parse({});
+
 function mergeCharacterData(
   current: CharacterData,
-  data: Partial<CharacterData>,
+  data: CharacterDataUpdate,
   options?: { mergeExtensions?: boolean },
 ): CharacterData {
-  const merged = { ...current, ...data };
-  if ((options?.mergeExtensions ?? true) === false || !isRecord(data.extensions)) return merged;
-
-  const extensions = {
-    ...(isRecord(current.extensions) ? current.extensions : {}),
-    ...data.extensions,
-  };
-  for (const [key, value] of Object.entries(data.extensions)) {
-    if (value === undefined) delete extensions[key];
+  const merged = { ...current, ...data } as CharacterData;
+  if ((options?.mergeExtensions ?? true) !== false && isRecord(data.extensions)) {
+    merged.extensions = mergeNestedRecord(
+      isRecord(current.extensions) ? current.extensions : defaultCharacterExtensions,
+      data.extensions,
+    ) as CharacterData["extensions"];
+  }
+  if (isRecord(data.character_book)) {
+    merged.character_book = mergeNestedRecord(
+      isRecord(current.character_book) ? current.character_book : defaultCharacterBook,
+      data.character_book,
+    ) as unknown as CharacterData["character_book"];
   }
 
-  return {
-    ...merged,
-    extensions: extensions as CharacterData["extensions"],
-  };
+  return merged;
 }
 
 type CharacterRow = typeof characters.$inferSelect;
@@ -153,16 +178,13 @@ function getCharacterSummaryFromRow(row: typeof characters.$inferSelect) {
   try {
     const parsed = parseCharacterData(row.data);
     const extensions =
-      parsed.extensions && typeof parsed.extensions === "object"
-        ? (parsed.extensions as Record<string, unknown>)
-        : {};
+      parsed.extensions && typeof parsed.extensions === "object" ? (parsed.extensions as Record<string, unknown>) : {};
     return {
       id: row.id,
       name: typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : "Unknown",
       avatarUrl: row.avatarPath ?? null,
       avatarCrop: extensions.avatarCrop ?? null,
-      conversationStatus:
-        typeof extensions.conversationStatus === "string" ? extensions.conversationStatus : undefined,
+      conversationStatus: typeof extensions.conversationStatus === "string" ? extensions.conversationStatus : undefined,
     };
   } catch {
     return {
@@ -260,8 +282,15 @@ export function createCharactersStorage(db: DB) {
         !!favoriteFilter || options.sort === "name-asc" || options.sort === "name-desc" || options.sort === "favorites";
       if (needsJsonFilteringOrSort) {
         const rows = await (whereClause
-          ? db.select().from(characters).where(whereClause).orderBy(...characterOrder(options.sort))
-          : db.select().from(characters).orderBy(...characterOrder(options.sort)));
+          ? db
+              .select()
+              .from(characters)
+              .where(whereClause)
+              .orderBy(...characterOrder(options.sort))
+          : db
+              .select()
+              .from(characters)
+              .orderBy(...characterOrder(options.sort)));
         const annotatedRows = rows.map(readCharacterListRow);
         const filtered =
           favoriteFilter === "favorites"
@@ -272,11 +301,7 @@ export function createCharactersStorage(db: DB) {
         const pagedRows = sortCharacterRows(filtered, options.sort)
           .slice(options.offset, options.offset + options.limit + 1)
           .map(({ row }) => row);
-        return toPaginatedList(
-          pagedRows,
-          options.limit,
-          options.offset,
-        );
+        return toPaginatedList(pagedRows, options.limit, options.offset);
       }
       const rows = await (whereClause
         ? db
@@ -308,16 +333,38 @@ export function createCharactersStorage(db: DB) {
     },
 
     async listVersions(characterId: string) {
-      const rows = await db
-        .select()
-        .from(characterCardVersions)
-        .where(eq(characterCardVersions.characterId, characterId))
-        .orderBy(desc(characterCardVersions.createdAt));
-
-      return rows.map((row) => ({
+      const [rows, current] = await Promise.all([
+        db
+          .select()
+          .from(characterCardVersions)
+          .where(eq(characterCardVersions.characterId, characterId))
+          .orderBy(desc(characterCardVersions.createdAt)),
+        this.getById(characterId),
+      ]);
+      const saved = rows.map((row, index) => ({
         ...row,
         data: parseCharacterData(row.data),
+        revision: rows.length - index,
+        isCurrent: false,
       }));
+      if (!current) return saved;
+      const currentData = parseCharacterData(current.data);
+      return [
+        {
+          id: `current:${characterId}`,
+          characterId,
+          data: currentData,
+          comment: current.comment ?? "",
+          avatarPath: current.avatarPath ?? null,
+          version: currentData.character_version ?? "",
+          source: "current",
+          reason: "",
+          createdAt: current.updatedAt,
+          revision: saved.length + 1,
+          isCurrent: true,
+        },
+        ...saved,
+      ];
     },
 
     async getVersionById(characterId: string, versionId: string) {
@@ -340,7 +387,7 @@ export function createCharactersStorage(db: DB) {
       const existing = await this.getById(characterId);
       if (!existing) return null;
       const currentData = parseCharacterData(existing.data);
-      const timestamp = options?.createdAt ?? now();
+      const timestamp = options?.createdAt ?? existing.updatedAt ?? now();
       const id = newId();
       await db.insert(characterCardVersions).values({
         id,
@@ -378,7 +425,7 @@ export function createCharactersStorage(db: DB) {
 
     async update(
       id: string,
-      data: Partial<CharacterData>,
+      data: CharacterDataUpdate,
       avatarPath?: string,
       options?: {
         updatedAt?: string | null;
@@ -406,7 +453,10 @@ export function createCharactersStorage(db: DB) {
         await this.createVersionSnapshot(id, {
           source: options?.versionSource ?? "manual",
           reason: options?.versionReason ?? "",
-          createdAt: options?.updatedAt ?? null,
+          // Timestamp the snapshot with when the card being replaced was last
+          // saved (its own edit time), not when this newer save happens, so a
+          // restored version keeps its real date in history (#4040).
+          createdAt: existing.updatedAt ?? options?.updatedAt ?? null,
         });
       }
       const updatedAt = normalizeTimestampOverrides({
@@ -441,17 +491,44 @@ export function createCharactersStorage(db: DB) {
     async restoreVersion(characterId: string, versionId: string) {
       const version = await this.getVersionById(characterId, versionId);
       if (!version) return null;
-      const existing = await this.getById(characterId);
-      if (!existing) return null;
-      await db
-        .update(characters)
-        .set({
-          data: JSON.stringify(version.data),
-          comment: version.comment ?? "",
-          avatarPath: version.avatarPath ?? null,
-          updatedAt: now(),
-        })
-        .where(eq(characters.id, characterId));
+      // Snapshot the current card and overwrite it atomically, so restoring an
+      // older version never permanently discards the newer one and can't leave
+      // a half-applied state if interrupted (git-style history, #4040). The
+      // snapshot is skipped when the current card already matches the target.
+      const ok = await db.transaction(async (tx) => {
+        const rows = await tx.select().from(characters).where(eq(characters.id, characterId));
+        const existing = rows[0];
+        if (!existing) return false;
+        const currentData = parseCharacterData(existing.data);
+        const alreadyMatches =
+          !characterDataChanged(currentData, version.data) &&
+          (existing.comment ?? "") === (version.comment ?? "") &&
+          (existing.avatarPath ?? null) === (version.avatarPath ?? null);
+        if (!alreadyMatches) {
+          await tx.insert(characterCardVersions).values({
+            id: newId(),
+            characterId,
+            data: JSON.stringify(currentData),
+            comment: existing.comment ?? "",
+            avatarPath: existing.avatarPath ?? null,
+            version: currentData.character_version ?? "",
+            source: "restore",
+            reason: "Saved before restoring an earlier version",
+            createdAt: existing.updatedAt ?? now(),
+          });
+        }
+        await tx
+          .update(characters)
+          .set({
+            data: JSON.stringify(version.data),
+            comment: version.comment ?? "",
+            avatarPath: version.avatarPath ?? null,
+            updatedAt: now(),
+          })
+          .where(eq(characters.id, characterId));
+        return true;
+      });
+      if (!ok) return null;
       return this.getById(characterId);
     },
 
@@ -550,16 +627,38 @@ export function createCharactersStorage(db: DB) {
     },
 
     async listPersonaVersions(personaId: string) {
-      const rows = await db
-        .select()
-        .from(personaCardVersions)
-        .where(eq(personaCardVersions.personaId, personaId))
-        .orderBy(desc(personaCardVersions.createdAt));
-
-      return rows.map((row) => ({
+      const [rows, current] = await Promise.all([
+        db
+          .select()
+          .from(personaCardVersions)
+          .where(eq(personaCardVersions.personaId, personaId))
+          .orderBy(desc(personaCardVersions.createdAt)),
+        this.getPersona(personaId),
+      ]);
+      const saved = rows.map((row, index) => ({
         ...row,
         data: parsePersonaSnapshot(row.data),
+        revision: rows.length - index,
+        isCurrent: false,
       }));
+      if (!current) return saved;
+      const currentData = buildPersonaSnapshot(current);
+      return [
+        {
+          id: `current:${personaId}`,
+          personaId,
+          data: currentData,
+          comment: current.comment ?? "",
+          avatarPath: current.avatarPath ?? null,
+          version: currentData.personaVersion ?? "",
+          source: "current",
+          reason: "",
+          createdAt: current.updatedAt,
+          revision: saved.length + 1,
+          isCurrent: true,
+        },
+        ...saved,
+      ];
     },
 
     async getPersonaVersionById(personaId: string, versionId: string) {
@@ -582,7 +681,7 @@ export function createCharactersStorage(db: DB) {
       const existing = await this.getPersona(personaId);
       if (!existing) return null;
       const currentData = buildPersonaSnapshot(existing);
-      const timestamp = options?.createdAt ?? now();
+      const timestamp = options?.createdAt ?? existing.updatedAt ?? now();
       const id = newId();
       await db.insert(personaCardVersions).values({
         id,
@@ -797,6 +896,8 @@ export function createCharactersStorage(db: DB) {
         await this.createPersonaVersionSnapshot(id, {
           source: options?.versionSource ?? "manual",
           reason: options?.versionReason ?? "",
+          // Keep the replaced card's own edit time in history (#4040).
+          createdAt: existing.updatedAt ?? null,
         });
       }
       const sets: Record<string, unknown> = { updatedAt: now() };
@@ -830,38 +931,64 @@ export function createCharactersStorage(db: DB) {
     async restorePersonaVersion(personaId: string, versionId: string) {
       const version = await this.getPersonaVersionById(personaId, versionId);
       if (!version) return null;
-      const existing = await this.getPersona(personaId);
-      if (!existing) return null;
       const data = normalizePersonaSnapshot(version.data);
-      await db
-        .update(personas)
-        .set({
-          name: data.name,
-          comment: version.comment ?? "",
-          creator: data.creator,
-          personaVersion: data.personaVersion,
-          creatorNotes: data.creatorNotes,
-          phoneticName: data.phoneticName ?? "",
-          description: data.description,
-          personality: data.personality,
-          scenario: data.scenario,
-          backstory: data.backstory,
-          appearance: data.appearance,
-          avatarPath: version.avatarPath ?? null,
-          avatarCrop: data.avatarCrop,
-          nameColor: data.nameColor,
-          dialogueColor: data.dialogueColor,
-          boxColor: data.boxColor,
-          trackerCardColors: data.trackerCardColors,
-          personaStats: data.personaStats,
-          tags: data.tags,
-          savedStatusOptions: data.savedStatusOptions,
-          convoDisplayName: data.convoDisplayName,
-          aboutMe: data.aboutMe,
-          convoBehavior: data.convoBehavior,
-          updatedAt: now(),
-        })
-        .where(eq(personas.id, personaId));
+      // Snapshot the current persona and overwrite it atomically, so restoring
+      // an older version never discards the newer one and can't leave a
+      // half-applied state (#4040). Skip the snapshot when they already match.
+      const ok = await db.transaction(async (tx) => {
+        const rows = await tx.select().from(personas).where(eq(personas.id, personaId));
+        const existing = rows[0];
+        if (!existing) return false;
+        const currentSnapshot = buildPersonaSnapshot(existing);
+        const alreadyMatches =
+          !personaSnapshotChanged(currentSnapshot, data) &&
+          (existing.comment ?? "") === (version.comment ?? "") &&
+          (existing.avatarPath ?? null) === (version.avatarPath ?? null);
+        if (!alreadyMatches) {
+          await tx.insert(personaCardVersions).values({
+            id: newId(),
+            personaId,
+            data: JSON.stringify(currentSnapshot),
+            comment: existing.comment ?? "",
+            avatarPath: existing.avatarPath ?? null,
+            version: currentSnapshot.personaVersion ?? "",
+            source: "restore",
+            reason: "Saved before restoring an earlier version",
+            createdAt: existing.updatedAt ?? now(),
+          });
+        }
+        await tx
+          .update(personas)
+          .set({
+            name: data.name,
+            comment: version.comment ?? "",
+            creator: data.creator,
+            personaVersion: data.personaVersion,
+            creatorNotes: data.creatorNotes,
+            phoneticName: data.phoneticName ?? "",
+            description: data.description,
+            personality: data.personality,
+            scenario: data.scenario,
+            backstory: data.backstory,
+            appearance: data.appearance,
+            avatarPath: version.avatarPath ?? null,
+            avatarCrop: data.avatarCrop,
+            nameColor: data.nameColor,
+            dialogueColor: data.dialogueColor,
+            boxColor: data.boxColor,
+            trackerCardColors: data.trackerCardColors,
+            personaStats: data.personaStats,
+            tags: data.tags,
+            savedStatusOptions: data.savedStatusOptions,
+            convoDisplayName: data.convoDisplayName,
+            aboutMe: data.aboutMe,
+            convoBehavior: data.convoBehavior,
+            updatedAt: now(),
+          })
+          .where(eq(personas.id, personaId));
+        return true;
+      });
+      if (!ok) return null;
       return this.getPersona(personaId);
     },
 

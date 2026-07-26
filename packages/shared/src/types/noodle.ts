@@ -7,11 +7,18 @@ export type NoodleAccountKind = "persona" | "character" | "random_user";
 export type NoodleAccountVisibility = "public" | "private";
 export type NoodleInteractionType = "like" | "repost" | "reply" | "vote";
 export type NoodlePostSource = "manual" | "generated";
+export type NoodlePostAccess = "public" | "subscriber" | "ppv";
 export type NoodleTheme = "system" | "light" | "dark";
 export type NoodleCarryoverMode = "off" | "conversation" | "roleplay" | "game" | "all";
 export type NoodleCarryoverTarget = "conversation" | "roleplay" | "game";
 export type NoodleParticipantSelectionMode = "all" | "random_range" | "exact";
 export type NoodleAvatarCrop = PersonaAvatarCrop | LegacyPersonaAvatarCrop;
+export type NoodleIdentityDisclosure = "open" | "hinted" | "secret";
+
+export interface NoodleAccountAccessSettings {
+  hiddenFromAccountIds: string[];
+  subscriptionIncludesPpv: boolean;
+}
 
 export interface NoodleAccountProfileSettings {
   avatarCrop?: NoodleAvatarCrop | null;
@@ -27,8 +34,42 @@ export interface NoodleAccountSocialSettings {
   notificationsReadAt?: string;
 }
 
-export type NoodleAccountSchedulerSettings = Record<string, never>;
-export type NoodleAccountPrivacySettings = Record<string, never>;
+export type NoodleAutoPostingIntensity = 1 | 3 | 6;
+
+export interface NoodleAutoPostingSettings {
+  enabled: boolean;
+  /** Low/Medium/High = at most 1/3/6 automatic posts per day. */
+  intensity: NoodleAutoPostingIntensity;
+  /** NoodleR-owned image enablement; independent of public Noodle's enableImagePrompts. */
+  imagesEnabled: boolean;
+  /** Server-owned; excluded from client-editable patches. */
+  nextRunAt: string | null;
+}
+
+export interface NoodleAccountSchedulerSettings {
+  autoPosting?: NoodleAutoPostingSettings;
+}
+
+/** Per-creator outcome of the global "Refresh NoodleR now" action; one creator never rolls back another. */
+export type NoodlerRefreshNowOutcomeStatus =
+  | "generated"
+  | "disabled"
+  | "busy"
+  | "connection_required"
+  | "connection_not_found"
+  | "private_account_not_found"
+  | "skipped"
+  | "error";
+
+export interface NoodlerRefreshNowOutcome {
+  accountId: string;
+  status: NoodlerRefreshNowOutcomeStatus;
+}
+export interface NoodleAccountPrivacySettings {
+  identityDisclosure?: NoodleIdentityDisclosure;
+  stagePersonality?: string;
+  access: NoodleAccountAccessSettings;
+}
 
 export interface NoodleAccountSettings {
   profile: NoodleAccountProfileSettings;
@@ -45,6 +86,15 @@ export interface NoodlePollOption {
 export interface NoodlePoll {
   question: string;
   options: NoodlePollOption[];
+}
+
+export interface NoodlePostImageCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
 }
 
 export interface NoodleSettings {
@@ -66,6 +116,7 @@ export interface NoodleSettings {
   imageCaptioningEnabled: boolean;
   imageCaptioningConnectionId: string | null;
   enableLorebookContext: boolean;
+  includeCharacterSchedules: boolean;
   enableEnhancedTimelineWriting: boolean;
   allowProfessorMari: boolean;
   allowRandomUsers: boolean;
@@ -77,6 +128,12 @@ export interface NoodleSettings {
   theme: NoodleTheme;
   generationConnectionId: string | null;
   enableNoodler: boolean;
+  /** Editable creative guidance injected into every NoodleR private-post generation. */
+  privateGenerationGuidance: string;
+  /** Master switch for automatic posting; pauses the scheduler without disabling NoodleR. */
+  autoPostingScheduleEnabled: boolean;
+  /** Cadence applied when a creator's automatic posting is first turned on. */
+  autoPostingDefaultIntensity: NoodleAutoPostingIntensity;
 }
 
 export interface NoodleAccount {
@@ -94,6 +151,36 @@ export interface NoodleAccount {
   publicAccountId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface NoodlerStageProfile {
+  id: string;
+  publicAccountId: string | null;
+  handle: string;
+  displayName: string;
+  bio: string;
+  avatarUrl: string | null;
+  avatarCrop: NoodleAvatarCrop | null;
+  disclosureMode: NoodleIdentityDisclosure | null;
+  stagePersonality: string;
+  publicIdentity: { displayName: string; handle: string } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NoodlerManagedStageProfile extends NoodlerStageProfile {
+  access: NoodleAccountAccessSettings;
+  autoPosting: NoodleAutoPostingSettings;
+}
+
+export interface NoodlerProfileSource {
+  id: string;
+  kind: NoodleAccountKind;
+  entityId: string;
+  displayName: string;
+  handle: string;
+  bio: string;
+  avatarUrl: string | null;
 }
 
 export interface NoodleAuthorSnapshot {
@@ -115,10 +202,68 @@ export interface NoodlePost {
   parentPostId: string | null;
   quotePostId: string | null;
   source: NoodlePostSource;
+  access: NoodlePostAccess;
+  ppvPrice: number | null;
   metadata: Record<string, unknown>;
   authorSnapshot: NoodleAuthorSnapshot | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface NoodlerManagedPost extends NoodlePost {
+  title: string | null;
+}
+
+export interface NoodleAccountSubscription {
+  id: string;
+  viewerAccountId: string;
+  creatorAccountId: string;
+  createdAt: string;
+}
+
+export interface NoodlerSubscriber {
+  id: string;
+  displayName: string;
+  handle: string;
+  avatarUrl: string | null;
+  avatarCrop: NoodleAvatarCrop | null;
+  subscribedAt: string;
+}
+
+export interface NoodlePostUnlock {
+  id: string;
+  viewerAccountId: string;
+  postId: string;
+  createdAt: string;
+}
+
+export interface NoodlerPostView {
+  id: string;
+  authorAccountId: string;
+  access: NoodlePostAccess;
+  ppvPrice: number | null;
+  locked: boolean;
+  title: string | null;
+  content: string | null;
+  imageUrl: string | null;
+  imagePrompt: string | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+  /** Empty for locked posts — use likeCount/replyCount for the teaser footer. */
+  interactions: NoodleInteraction[];
+  likeCount: number;
+  replyCount: number;
+}
+
+export interface NoodlerViewerCreator {
+  profile: NoodlerStageProfile;
+  subscribed: boolean;
+  posts: NoodlerPostView[];
+}
+
+export interface NoodlerViewerScope {
+  viewer: NoodleAccount;
+  creators: NoodlerViewerCreator[];
 }
 
 export interface NoodleInteraction {

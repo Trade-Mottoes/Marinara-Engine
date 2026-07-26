@@ -22,6 +22,7 @@ import { useChatStore } from "../../stores/chat.store";
 import { useBackgroundAutonomousPolling } from "../../hooks/use-background-autonomous";
 import { useClearAutonomousUnread, useUpdateChatMetadata } from "../../hooks/use-chats";
 import { useIdleDetection } from "../../hooks/use-idle-detection";
+import { dispatchChatVisualViewportChange } from "../../hooks/use-visual-viewport-chat-bottom";
 import { usePageActivity } from "../../hooks/use-page-activity";
 import { useCapabilityAgentRegistry, useCapabilityClientModules } from "../../hooks/use-capability-packages";
 import { CapabilityElement } from "../capabilities/CapabilityElement";
@@ -30,7 +31,21 @@ import { getCssBackgroundStyle } from "../../lib/css-colors";
 import { showConfirmDialog } from "../../lib/app-dialogs";
 import { cn } from "../../lib/utils";
 import { parseChatMetadata } from "../../lib/chat-display";
+import {
+  resolveTrackerPanelContentScale,
+  resolveTrackerPanelDesktopWidth,
+} from "../../lib/tracker-panel-layout";
+import {
+  closeTrackerPanelWindow,
+  openTrackerPanelWindow,
+  TrackerPanelDetachedWindow,
+  type TrackerPanelWindowTarget,
+} from "../../features/tracker-panel/components/TrackerPanelDetachedWindow";
+import { TrackerWindowProvider } from "../../features/tracker-panel/components/TrackerWindowContext";
+import { usePersonaPortraitSaveCoordinator } from "../../features/tracker-panel/hooks/use-persona-portrait-save";
 import { motion, AnimatePresence } from "framer-motion";
+import { toast } from "sonner";
+import { createPortal } from "react-dom";
 import {
   lazy,
   Suspense,
@@ -44,6 +59,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { useTranslation as useUiTranslation } from "react-i18next";
 
 const ChatArea = lazy(() => import("../chat/ChatArea").then((module) => ({ default: module.ChatArea })));
 const CharacterEditor = lazy(() =>
@@ -98,17 +114,29 @@ const SHARED_SIDEBAR_WIDTH_MIN = Math.max(SIDEBAR_WIDTH_MIN, RIGHT_PANEL_WIDTH_M
 const SHARED_SIDEBAR_WIDTH_MAX = Math.min(SIDEBAR_WIDTH_MAX, RIGHT_PANEL_WIDTH_MAX);
 const TRACKER_PANEL_EDGE_OFFSET = 8;
 const TRACKER_PANEL_HUD_GAP = 6;
+const TRACKER_PANEL_CHAT_GAP = 8;
 const TRACKER_PANEL_DESKTOP_MOTION_MS = 260;
 const TRACKER_PANEL_DESKTOP_EXIT_MS = 240;
 const TRACKER_PANEL_DESKTOP_EASE = [0.16, 1, 0.3, 1] as const;
 const TRACKER_PANEL_DESKTOP_EXIT_EASE = [0.4, 0, 1, 1] as const;
 const TRACKER_PANEL_TOGGLE_SELECTOR = '[data-tracker-panel-toggle="roleplay-hud"]';
 const TRACKER_PANEL_ANCHOR_SELECTOR = '[data-tracker-panel-anchor="roleplay-hud"]';
+const ROLEPLAY_CHAT_COLUMN_SELECTOR = '[data-roleplay-chat-column="true"]';
 const TOP_BAR_SELECTOR = '[data-component="TopBar"]';
 const MOBILE_SHELL_PANEL_TOP_CLASS = "top-[calc(env(safe-area-inset-top)_+_3rem)]";
 const CENTER_COMPACT_WIDTH = 768;
 const CENTER_COMPACT_HYSTERESIS = 80;
 const CENTER_COMPACT_SCAN_DEPTH = 6;
+
+function TrackerPanelHostSlot({ host }: { host: HTMLElement }) {
+  const slotRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    slotRef.current?.appendChild(host);
+  }, [host]);
+
+  return <div ref={slotRef} className="contents" />;
+}
 const CENTER_COMPACT_OVERFLOW_TOLERANCE = 2;
 
 function hasHorizontalOverflow(root: Element) {
@@ -140,7 +168,8 @@ function getViewportWidth() {
 }
 
 function MainPaneFallback() {
-  return <div className="mari-chrome-text-muted flex flex-1 items-center justify-center text-sm">Loading...</div>;
+  const { t: localizeUi } = useUiTranslation();
+  return <div className="mari-chrome-text-muted flex flex-1 items-center justify-center text-sm">{localizeUi("ui.characters.characterlibraryview.loading")}</div>;
 }
 /** Mounts children once `open` becomes true, then keeps them mounted so state persists.
  *  `overlay` mode uses framer-motion slide-in and never unmounts. */
@@ -181,10 +210,12 @@ function MountOnceWhenOpened({
 }
 
 function SidePanelFallback() {
-  return <div className="mari-chrome-text-muted flex h-full items-center justify-center text-sm">Loading...</div>;
+  const { t: localizeUi } = useUiTranslation();
+  return <div className="mari-chrome-text-muted flex h-full items-center justify-center text-sm">{localizeUi("ui.characters.characterlibraryview.loading")}</div>;
 }
 
 export function AppShell() {
+  const { t: localizeUi } = useUiTranslation();
   const capabilityAgents = useCapabilityAgentRegistry();
   const installedCapabilities = useCapabilityClientModules();
   const updateChatMetadata = useUpdateChatMetadata();
@@ -205,27 +236,58 @@ export function AppShell() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const root = document.documentElement;
     let frame = 0;
-    const updateVisualViewportHeight = () => {
+    let focusTimers: number[] = [];
+    let largestViewportHeight = window.visualViewport?.height ?? window.innerHeight;
+    const updateVisualViewportGeometry = () => {
       if (frame) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const height = window.visualViewport?.height ?? window.innerHeight;
+        frame = 0;
+        const viewport = window.visualViewport;
+        const heightCandidates = [viewport?.height, window.innerHeight, root.clientHeight].filter(
+          (value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0,
+        );
+        const height = heightCandidates.length > 0 ? Math.min(...heightCandidates) : window.innerHeight;
+        const maxOffsetTop = Math.max(0, window.innerHeight - height);
+        const offsetTop = Math.min(maxOffsetTop, Math.max(0, viewport?.offsetTop ?? 0));
+        largestViewportHeight = Math.max(largestViewportHeight, height);
         root.style.setProperty("--mari-visual-viewport-height", `${Math.max(0, Math.round(height))}px`);
+        root.style.setProperty("--mari-visual-viewport-offset-top", `${Math.round(offsetTop)}px`);
+        dispatchChatVisualViewportChange({
+          height,
+          offsetTop,
+          keyboardOpen: largestViewportHeight - height >= 80,
+        });
       });
     };
+    const refreshAfterFocusChange = () => {
+      focusTimers.forEach((timer) => window.clearTimeout(timer));
+      focusTimers = [];
+      updateVisualViewportGeometry();
+      // Android browsers can publish the keyboard-adjusted viewport after the
+      // focus event. Re-sample both the early animation and settled geometry.
+      focusTimers.push(window.setTimeout(updateVisualViewportGeometry, 80));
+      focusTimers.push(window.setTimeout(updateVisualViewportGeometry, 320));
+    };
 
-    updateVisualViewportHeight();
-    window.visualViewport?.addEventListener("resize", updateVisualViewportHeight);
-    window.visualViewport?.addEventListener("scroll", updateVisualViewportHeight);
-    window.addEventListener("resize", updateVisualViewportHeight);
-    window.addEventListener("orientationchange", updateVisualViewportHeight);
+    updateVisualViewportGeometry();
+    window.visualViewport?.addEventListener("resize", updateVisualViewportGeometry);
+    window.visualViewport?.addEventListener("scroll", updateVisualViewportGeometry);
+    window.addEventListener("resize", updateVisualViewportGeometry);
+    window.addEventListener("orientationchange", updateVisualViewportGeometry);
+    document.addEventListener("focusin", refreshAfterFocusChange);
+    document.addEventListener("focusout", refreshAfterFocusChange);
 
     return () => {
       if (frame) cancelAnimationFrame(frame);
-      window.visualViewport?.removeEventListener("resize", updateVisualViewportHeight);
-      window.visualViewport?.removeEventListener("scroll", updateVisualViewportHeight);
-      window.removeEventListener("resize", updateVisualViewportHeight);
-      window.removeEventListener("orientationchange", updateVisualViewportHeight);
+      focusTimers.forEach((timer) => window.clearTimeout(timer));
+      window.visualViewport?.removeEventListener("resize", updateVisualViewportGeometry);
+      window.visualViewport?.removeEventListener("scroll", updateVisualViewportGeometry);
+      window.removeEventListener("resize", updateVisualViewportGeometry);
+      window.removeEventListener("orientationchange", updateVisualViewportGeometry);
+      document.removeEventListener("focusin", refreshAfterFocusChange);
+      document.removeEventListener("focusout", refreshAfterFocusChange);
       root.style.removeProperty("--mari-visual-viewport-height");
+      root.style.removeProperty("--mari-visual-viewport-offset-top");
     };
   }, []);
 
@@ -253,6 +315,7 @@ export function AppShell() {
   const closeAgentDetail = useUIStore((s) => s.closeAgentDetail);
   const openAgentCatalog = useUIStore((s) => s.openAgentCatalog);
   const setTrackerPanelOpen = useUIStore((s) => s.setTrackerPanelOpen);
+  const restoreTrackerPanelOpenForChat = useUIStore((s) => s.restoreTrackerPanelOpenForChat);
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number | null>(null);
   const [rightPanelDragWidth, setRightPanelDragWidth] = useState<number | null>(null);
   const sidebarDragWidthRef = useRef<number | null>(null);
@@ -265,6 +328,15 @@ export function AppShell() {
   const liveSidebarWidth = sidebarDragWidth ?? rightPanelDragWidth ?? sharedSidebarWidth;
   const liveRightPanelWidth = rightPanelDragWidth ?? sidebarDragWidth ?? sharedSidebarWidth;
   const trackerPanelWidth = getTrackerPanelWidthForProfile(trackerPanelSizeProfile);
+  const [trackerPanelResolvedWidth, setTrackerPanelResolvedWidth] = useState(trackerPanelWidth);
+  const [trackerPanelWindowTarget, setTrackerPanelWindowTarget] = useState<TrackerPanelWindowTarget | null>(null);
+  const detachTrackerPanelPendingRef = useRef(false);
+  const [trackerPanelHost] = useState(() => {
+    const host = document.createElement("div");
+    host.style.display = "contents";
+    return host;
+  });
+  const { queuePersonaPortraitSave, flushPersonaPortraitSave } = usePersonaPortraitSaveCoordinator();
   const trackerPanelHasCustomBackground =
     trackerPanelBackgroundColor.trim().toLowerCase() !== TRACKER_PANEL_DEFAULT_BACKGROUND_COLOR;
   const trackerPanelBackgroundStyle = trackerPanelHasCustomBackground
@@ -665,16 +737,56 @@ export function AppShell() {
   const hasDetailView = detailView != null;
   const trackerPanelModeAvailable = activeChat?.mode === "roleplay" || activeChat?.mode === "visual_novel";
   const trackerPanelActive = trackerPanelEnabled && trackerPanelOpen;
+  const trackerPanelDetached = trackerPanelWindowTarget !== null;
   const trackerPanelSurfaceAvailable =
     trackerPanelModeAvailable && !botBrowserOpen && !gameAssetsBrowserOpen && !noodleOpen && !hasDetailView;
-  const trackerPanelVisible = trackerPanelActive && trackerPanelSurfaceAvailable;
+  const trackerPanelVisible = trackerPanelActive && trackerPanelSurfaceAvailable && !trackerPanelDetached;
+  const trackerWindowHost = trackerPanelWindowTarget?.popup ?? window;
+
+  const dockTrackerPanel = useCallback(() => {
+    if (trackerPanelWindowTarget) closeTrackerPanelWindow(trackerPanelWindowTarget);
+    setTrackerPanelWindowTarget(null);
+  }, [trackerPanelWindowTarget]);
+
+  const detachTrackerPanel = useCallback(async () => {
+    if (detachTrackerPanelPendingRef.current) return;
+    detachTrackerPanelPendingRef.current = true;
+
+    try {
+      const target = await openTrackerPanelWindow({
+        title: localizeUi("ui.layout.appshell.detachedTrackerPanelTitle"),
+        width: trackerPanelWidth,
+      });
+      if (!target) {
+        toast.error(localizeUi("ui.layout.appshell.trackerPanelPopupBlocked"));
+        return;
+      }
+      setTrackerPanelWindowTarget(target);
+    } catch {
+      toast.error(localizeUi("ui.layout.appshell.trackerPanelWindowFailed"));
+    } finally {
+      detachTrackerPanelPendingRef.current = false;
+    }
+  }, [localizeUi, trackerPanelWidth]);
+
+  const handleTrackerPanelWindowClosed = useCallback(() => {
+    setTrackerPanelWindowTarget(null);
+  }, []);
 
   const professorMariFloatingActive = hasDetailView && hasProfessorMariFloatingFollowup();
 
   useEffect(() => {
+    restoreTrackerPanelOpenForChat(activeChatId);
+  }, [activeChatId, restoreTrackerPanelOpenForChat, trackerPanelEnabled]);
+  useEffect(() => {
     if (!trackerPanelOpen || !activeChat?.mode || trackerPanelModeAvailable) return;
-    setTrackerPanelOpen(false);
-  }, [activeChat?.mode, setTrackerPanelOpen, trackerPanelModeAvailable, trackerPanelOpen]);
+    setTrackerPanelOpen(false, activeChatId);
+  }, [activeChat?.mode, activeChatId, setTrackerPanelOpen, trackerPanelModeAvailable, trackerPanelOpen]);
+  useEffect(() => {
+    if (!trackerPanelWindowTarget || (trackerPanelActive && trackerPanelModeAvailable)) return;
+    closeTrackerPanelWindow(trackerPanelWindowTarget);
+    setTrackerPanelWindowTarget(null);
+  }, [trackerPanelActive, trackerPanelModeAvailable, trackerPanelWindowTarget]);
   useEffect(() => {
     if (trackerPanelVisible) {
       trackerPanelWasActiveRef.current = true;
@@ -844,14 +956,114 @@ export function AppShell() {
     updateTrackerPanelTop,
   ]);
 
-  const trackerPanelChatAvoidance =
-    !shellOverlayMode && trackerPanelAnchoredForMotion && trackerPanelSurfaceAvailable
-      ? Math.round(trackerPanelWidth * 0.62)
-      : 0;
+  useLayoutEffect(() => {
+    if (shellOverlayMode || !trackerPanelSurfaceAvailable || !trackerPanelAnchoredForMotion) {
+      setTrackerPanelResolvedWidth(trackerPanelWidth);
+      return;
+    }
+
+    let frame = 0;
+    let discoveryObserver: MutationObserver | null = null;
+    let observedChatColumn: HTMLElement | null = null;
+    const observer = new ResizeObserver(() => scheduleUpdate());
+    const update = () => {
+      const main = mainRef.current;
+      const chatColumn = main?.querySelector<HTMLElement>(ROLEPLAY_CHAT_COLUMN_SELECTOR) ?? null;
+      const mainRect = main ? readVisibleElementRect(main) : null;
+      const chatColumnRect = chatColumn ? readVisibleElementRect(chatColumn) : null;
+
+      if (!mainRect || !chatColumn || !chatColumnRect) {
+        setTrackerPanelResolvedWidth(trackerPanelWidth);
+        return false;
+      }
+
+      const nextWidth = resolveTrackerPanelDesktopWidth({
+        preferredWidth: trackerPanelWidth,
+        mainLeft: mainRect.left,
+        mainRight: mainRect.right,
+        chatColumnLeft: chatColumnRect.left,
+        chatColumnRight: chatColumnRect.right,
+        side: trackerPanelSide,
+        gap: TRACKER_PANEL_CHAT_GAP,
+      });
+      setTrackerPanelResolvedWidth((current) => (current === nextWidth ? current : nextWidth));
+
+      if (observedChatColumn !== chatColumn) {
+        if (observedChatColumn) observer.unobserve(observedChatColumn);
+        observer.observe(chatColumn);
+        observedChatColumn = chatColumn;
+      }
+      return true;
+    };
+    function scheduleUpdate() {
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        const foundChatColumn = update();
+        if (foundChatColumn) {
+          discoveryObserver?.disconnect();
+          discoveryObserver = null;
+        }
+      });
+    }
+
+    if (mainRef.current) observer.observe(mainRef.current);
+    scheduleUpdate();
+    if (mainRef.current) {
+      discoveryObserver = new MutationObserver(() => scheduleUpdate());
+      discoveryObserver.observe(mainRef.current, { childList: true, subtree: true });
+    }
+    window.addEventListener("resize", scheduleUpdate);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      discoveryObserver?.disconnect();
+      window.removeEventListener("resize", scheduleUpdate);
+    };
+  }, [
+    shellOverlayMode,
+    trackerPanelAnchoredForMotion,
+    trackerPanelSide,
+    trackerPanelSurfaceAvailable,
+    trackerPanelWidth,
+  ]);
+
   const trackerPanelHudClearance =
     !shellOverlayMode && trackerPanelAnchoredForMotion && trackerPanelHideHudWidgets && trackerPanelSurfaceAvailable
-      ? trackerPanelWidth + TRACKER_PANEL_HUD_GAP
+      ? trackerPanelResolvedWidth + TRACKER_PANEL_HUD_GAP
       : 0;
+  const trackerPanelContentScale = resolveTrackerPanelContentScale(trackerPanelWidth, trackerPanelResolvedWidth);
+  const trackerPanelPortal =
+    trackerPanelActive &&
+    trackerPanelModeAvailable &&
+    (trackerPanelDetached || trackerPanelSurfaceAvailable) &&
+    createPortal(
+      <TrackerWindowProvider host={trackerWindowHost}>
+        <div
+          data-component={trackerPanelDetached ? "TrackerDataSidebarDetached" : undefined}
+          aria-label={trackerPanelDetached ? localizeUi("ui.layout.appshell.trackerDataPanel") : undefined}
+          className={
+            trackerPanelDetached
+              ? "mari-tracker-panel h-screen w-screen overflow-hidden bg-zinc-950/95"
+              : "contents"
+          }
+          style={trackerPanelDetached ? trackerPanelBackgroundStyle : undefined}
+        >
+          <Suspense fallback={<SidePanelFallback />}>
+            <TrackerDataSidebar
+              detached={trackerPanelDetached}
+              fillHeight={trackerPanelDetached || shellOverlayMode}
+              queuePersonaPortraitSave={queuePersonaPortraitSave}
+              flushPersonaPortraitSave={flushPersonaPortraitSave}
+              onToggleDetached={
+                trackerPanelDetached ? dockTrackerPanel : shellOverlayMode ? undefined : detachTrackerPanel
+              }
+            />
+          </Suspense>
+        </div>
+      </TrackerWindowProvider>,
+      trackerPanelHost,
+    );
 
   const trackerPanelDesktop = (side: "left" | "right") =>
     trackerPanelVisible && trackerPanelSide === side ? (
@@ -886,7 +1098,7 @@ export function AppShell() {
         }}
         data-component={`TrackerDataSidebarDesktop.${side}`}
         data-tracker-size-profile={trackerPanelSizeProfile}
-        aria-label="Tracker data panel"
+        aria-label={localizeUi("ui.layout.appshell.trackerDataPanel")}
         className={cn(
           "mari-tracker-panel fixed z-30 hidden overflow-hidden bg-zinc-950/95 shadow-2xl ring-1 ring-zinc-700/80 backdrop-blur-2xl transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-[transform,opacity] md:block",
           side === "left" ? "rounded-r-xl" : "rounded-l-xl",
@@ -894,7 +1106,7 @@ export function AppShell() {
         style={{
           top: trackerPanelTop,
           maxHeight: `calc(100vh - ${trackerPanelTop + TRACKER_PANEL_EDGE_OFFSET}px)`,
-          width: trackerPanelWidth,
+          width: trackerPanelResolvedWidth,
           transformOrigin: `${side === "left" ? "left" : "right"} ${Math.max(
             -56,
             Math.min(56, (trackerPanelToggleAnchorY ?? trackerPanelTop) - trackerPanelTop),
@@ -905,10 +1117,13 @@ export function AppShell() {
           ...(trackerPanelBackgroundStyle ?? {}),
         }}
       >
-        <div className="mari-tracker-panel-scroll max-h-[inherit] overflow-x-hidden overflow-y-auto">
-          <Suspense fallback={<SidePanelFallback />}>
-            <TrackerDataSidebar />
-          </Suspense>
+        <div
+          data-tracker-content-scale={trackerPanelContentScale.toFixed(4)}
+          data-tracker-content-constrained={trackerPanelContentScale < 1 ? "true" : undefined}
+          className="mari-tracker-panel-scroll max-h-[inherit] overflow-x-hidden overflow-y-auto"
+          style={{ "--tracker-panel-font-scale": trackerPanelContentScale } as CSSProperties}
+        >
+          <TrackerPanelHostSlot host={trackerPanelHost} />
         </div>
       </motion.aside>
     ) : null;
@@ -944,7 +1159,7 @@ export function AppShell() {
       <aside
         data-tour="sidebar"
         data-component="ChatSidebarSlot"
-        aria-label="Chat list"
+        aria-label={localizeUi("ui.layout.appshell.chatList")}
         aria-hidden={!sidebarOpen}
         inert={!sidebarOpen}
         className={cn(
@@ -980,7 +1195,7 @@ export function AppShell() {
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize left sidebar"
+          aria-label={localizeUi("ui.layout.appshell.resizeLeftSidebar")}
           aria-valuemin={SHARED_SIDEBAR_WIDTH_MIN}
           aria-valuemax={SHARED_SIDEBAR_WIDTH_MAX}
           aria-valuenow={Math.round(liveSidebarWidth)}
@@ -992,10 +1207,6 @@ export function AppShell() {
         />
       )}
 
-      <AnimatePresence initial={false}>
-        {!shellOverlayMode && trackerPanelSurfaceAvailable && trackerPanelDesktop("left")}
-      </AnimatePresence>
-
       {/* Center content */}
       <main
         ref={mainRef}
@@ -1003,14 +1214,14 @@ export function AppShell() {
         data-component="CenterContent"
         data-center-compact={centerCompact ? "true" : undefined}
         data-shell-overlay-mode={shellOverlayMode ? "true" : undefined}
-        aria-label="Main content"
+        aria-label={localizeUi("ui.layout.appshell.mainContent")}
         className="@container mari-main mari-app-background-paint relative flex min-w-0 flex-1 flex-col overflow-hidden"
       >
         {/* iOS safe area spacer — pushes TopBar below status bar and fills that gap with topbar bg */}
         <div className="flex-shrink-0 md:hidden h-[env(safe-area-inset-top)] bg-[var(--marinara-topbar-surface)] backdrop-blur-sm" />
         <TopBar />
         <div className="mari-app-background-paint relative flex flex-1 flex-col overflow-hidden">
-          {/* Card Browser — kept mounted once opened so state persists across close/reopen */}
+          {/* Browser — kept mounted once opened so state persists across close/reopen */}
           <MountOnceWhenOpened open={botBrowserOpen} overlay>
             <BotBrowserView />
           </MountOnceWhenOpened>
@@ -1025,8 +1236,6 @@ export function AppShell() {
             )}
             style={
               {
-                "--tracker-chat-avoid-left": `${trackerPanelSide === "left" ? trackerPanelChatAvoidance : 0}px`,
-                "--tracker-chat-avoid-right": `${trackerPanelSide === "right" ? trackerPanelChatAvoidance : 0}px`,
                 "--tracker-panel-hud-clear-left": `${trackerPanelSide === "left" ? trackerPanelHudClearance : 0}px`,
                 "--tracker-panel-hud-clear-right": `${trackerPanelSide === "right" ? trackerPanelHudClearance : 0}px`,
               } as CSSProperties
@@ -1053,15 +1262,25 @@ export function AppShell() {
         </Suspense>
       </main>
 
-      <AnimatePresence initial={false}>
-        {!shellOverlayMode && trackerPanelSurfaceAvailable && trackerPanelDesktop("right")}
+      <AnimatePresence initial={false} mode="wait">
+        {!shellOverlayMode && trackerPanelSurfaceAvailable && trackerPanelDesktop(trackerPanelSide)}
       </AnimatePresence>
+
+      {trackerPanelWindowTarget && trackerPanelActive && trackerPanelModeAvailable && (
+        <TrackerPanelDetachedWindow
+          host={trackerPanelHost}
+          target={trackerPanelWindowTarget}
+          onClosed={handleTrackerPanelWindowClosed}
+        />
+      )}
+
+      {trackerPanelPortal}
 
       {/* Overlay tracker panel backdrop */}
       {trackerPanelVisible && shellOverlayMode && (
         <div
           className={cn("fixed inset-x-0 bottom-0 z-30 bg-black/50 backdrop-blur-sm", MOBILE_SHELL_PANEL_TOP_CLASS)}
-          onClick={() => setTrackerPanelOpen(false)}
+          onClick={() => setTrackerPanelOpen(false, activeChatId)}
         />
       )}
 
@@ -1076,7 +1295,7 @@ export function AppShell() {
               exit={{ x: trackerPanelSide === "left" ? "-100%" : "100%" }}
               transition={{ type: "spring", damping: 28, stiffness: 350 }}
               data-component="TrackerDataSidebarMobile"
-              aria-label="Tracker data panel"
+              aria-label={localizeUi("ui.layout.appshell.trackerDataPanel")}
               className={cn(
                 "mari-tracker-panel !fixed bottom-0 z-40 w-screen max-w-none overflow-hidden bg-zinc-950/95 pb-[max(env(safe-area-inset-bottom),0.5rem)] shadow-2xl ring-1 ring-zinc-700/80 backdrop-blur-xl",
                 MOBILE_SHELL_PANEL_TOP_CLASS,
@@ -1084,9 +1303,7 @@ export function AppShell() {
               )}
               style={trackerPanelBackgroundStyle}
             >
-              <Suspense fallback={<SidePanelFallback />}>
-                <TrackerDataSidebar fillHeight />
-              </Suspense>
+              <TrackerPanelHostSlot host={trackerPanelHost} />
             </motion.aside>
           )}
         </AnimatePresence>
@@ -1111,7 +1328,7 @@ export function AppShell() {
               exit={{ x: "100%" }}
               transition={{ type: "spring", damping: 28, stiffness: 350 }}
               data-component="RightPanelMobile"
-              aria-label="Settings and tools panel"
+              aria-label={localizeUi("ui.layout.appshell.settingsAndToolsPanel")}
               className={cn(
                 "mari-right-panel !fixed bottom-0 right-0 z-40 !w-full overflow-hidden bg-[var(--background)]/80 pb-[max(env(safe-area-inset-bottom),0.5rem)] shadow-2xl backdrop-blur-xl",
                 MOBILE_SHELL_PANEL_TOP_CLASS,
@@ -1127,7 +1344,7 @@ export function AppShell() {
       ) : (
         <aside
           data-component="RightPanelDesktopSlot"
-          aria-label="Settings and tools panel"
+          aria-label={localizeUi("ui.layout.appshell.settingsAndToolsPanel")}
           aria-hidden={!rightPanelOpen}
           inert={!rightPanelOpen}
           className={cn(
@@ -1170,7 +1387,7 @@ export function AppShell() {
             exit={{ opacity: 0, x: 24 }}
             transition={{ type: "spring", damping: 30, stiffness: 360 }}
             data-component="MobileDetailSheet"
-            aria-label="Detail editor"
+            aria-label={localizeUi("ui.layout.appshell.detailEditor")}
             className={cn(
               "mari-mobile-detail-sheet !fixed bottom-0 right-0 z-40 flex min-h-0 !w-full flex-col overflow-hidden bg-[var(--background)]/95 pb-[max(env(safe-area-inset-bottom),0.5rem)] shadow-2xl backdrop-blur-xl",
               MOBILE_SHELL_PANEL_TOP_CLASS,
@@ -1184,7 +1401,7 @@ export function AppShell() {
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize right sidebar"
+          aria-label={localizeUi("ui.layout.appshell.resizeRightSidebar")}
           aria-valuemin={SHARED_SIDEBAR_WIDTH_MIN}
           aria-valuemax={SHARED_SIDEBAR_WIDTH_MAX}
           aria-valuenow={Math.round(liveRightPanelWidth)}

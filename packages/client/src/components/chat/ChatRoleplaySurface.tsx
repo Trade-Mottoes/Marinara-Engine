@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
 import {
   Suspense,
   lazy,
@@ -15,6 +16,7 @@ import {
 } from "react";
 import { isMessageShadowedByLiveStream } from "../../lib/generation-stream-policy";
 import {
+  normalizeChatSummaryEntries,
   resolveAuthorNotesText,
   type ChatSummaryEntry,
   type MarkerConfig,
@@ -26,15 +28,10 @@ import {
 } from "@marinara-engine/shared";
 import {
   BookOpen,
-  Eye,
-  EyeOff,
   FileText,
   Image,
   Loader2,
-  MapPin,
-  Pencil,
   PenLine,
-  Pin,
   ScrollText,
   Settings2,
   ChevronUp,
@@ -53,9 +50,7 @@ import { useUIStore } from "../../stores/ui.store";
 import { useChatStore } from "../../stores/chat.store";
 import { useGameStateStore } from "../../stores/game-state.store";
 import { useThrottledStreamBuffer } from "../../hooks/use-throttled-stream-buffer";
-import { type ActiveLorebookEntry, useActiveLorebookEntries, useLorebooks } from "../../hooks/use-lorebooks";
-import { useUpdateChatMetadata } from "../../hooks/use-chats";
-import { QuickEditEntryModal } from "./ChatRoleplayPanels";
+import { useActiveLorebookEntries, useLorebooks } from "../../hooks/use-lorebooks";
 import { usePresetFull, usePresets } from "../../hooks/use-presets";
 import { ChatMessage } from "./ChatMessage";
 import { ChatInput } from "./ChatInput";
@@ -93,37 +88,6 @@ import type {
 import type { ChatImage } from "../../hooks/use-gallery";
 
 type ChatData = ComponentProps<typeof ChatCommonOverlays>["chat"];
-type LorebookEntryStatus = "normal" | "constant" | "selective";
-
-const ACTIVE_CONTEXT_STATUS_STYLE: Record<
-  LorebookEntryStatus,
-  { label: string; dot: string; row: string; badge: string }
-> = {
-  normal: {
-    label: "NORMAL",
-    dot: "bg-emerald-400",
-    row: "border-emerald-400/20 bg-emerald-400/10",
-    badge: "bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/20",
-  },
-  constant: {
-    label: "CONST",
-    dot: "bg-yellow-300",
-    row: "border-yellow-300/25 bg-yellow-300/10",
-    badge: "bg-yellow-300/15 text-yellow-200 ring-1 ring-yellow-300/20",
-  },
-  selective: {
-    label: "SELECT",
-    dot: "bg-red-400",
-    row: "border-red-400/25 bg-red-400/10",
-    badge: "bg-red-400/15 text-red-200 ring-1 ring-red-400/20",
-  },
-};
-
-function getActiveContextEntryStatus(entry: { constant?: boolean; selective?: boolean }): LorebookEntryStatus {
-  if (entry.constant) return "constant";
-  if (entry.selective) return "selective";
-  return "normal";
-}
 
 const RoleplayHUD = lazy(async () => {
   const module = await import("./RoleplayHUD");
@@ -160,8 +124,11 @@ const AuthorNotesPanel = lazy(async () => {
   return { default: module.AuthorNotesPanel };
 });
 
-const TRACKER_FOREGROUND_AVOIDANCE_CLASS =
-  "md:pl-[var(--tracker-chat-avoid-left)] md:pr-[var(--tracker-chat-avoid-right)] md:transition-[padding] md:duration-200 md:ease-[cubic-bezier(0.16,1,0.3,1)]";
+const ActiveLorebookEntriesContent = lazy(async () => {
+  const module = await import("./ChatRoleplayPanels");
+  return { default: module.ActiveLorebookEntriesContent };
+});
+
 const roleplayNotificationSeenKeys = new Set<string>();
 const MOBILE_FLOATING_PANEL_PADDING = 8;
 
@@ -284,26 +251,30 @@ function CrossfadeBackground({
 
   return (
     <>
-      <div
+      <img
+        src={bgA ?? undefined}
+        alt=""
+        draggable={false}
         className={cn(
-          "mari-background absolute inset-0 bg-cover bg-center bg-no-repeat transition-opacity duration-700 ease-in-out",
+          "mari-background pointer-events-none absolute inset-0 h-full w-full select-none object-fill object-center max-md:object-cover",
           className,
         )}
         style={{
-          backgroundImage: bgA ? `url(${bgA})` : "none",
-          opacity: aActive ? 1 : 0,
+          opacity: aActive && bgA ? 1 : 0,
           transition: "opacity 700ms ease-in-out, filter 180ms ease-out, transform 180ms ease-out",
           ...backgroundBlurStyle,
         }}
       />
-      <div
+      <img
+        src={bgB ?? undefined}
+        alt=""
+        draggable={false}
         className={cn(
-          "mari-background absolute inset-0 bg-cover bg-center bg-no-repeat transition-opacity duration-700 ease-in-out",
+          "mari-background pointer-events-none absolute inset-0 h-full w-full select-none object-fill object-center max-md:object-cover",
           className,
         )}
         style={{
-          backgroundImage: bgB ? `url(${bgB})` : "none",
-          opacity: aActive ? 0 : 1,
+          opacity: !aActive && bgB ? 1 : 0,
           transition: "opacity 700ms ease-in-out, filter 180ms ease-out, transform 180ms ease-out",
           ...backgroundBlurStyle,
         }}
@@ -329,6 +300,7 @@ function StreamingIndicator({
   groupChatMode?: string;
   expressionAvatarResolver?: ExpressionAvatarResolver;
 }) {
+  const { t } = useTranslation();
   const streamBuffer = useThrottledStreamBuffer();
   const thinkingBuffer = useChatStore((s) => s.thinkingBuffer);
   const streamingCharacterId = useChatStore((s) => s.streamingCharacterId);
@@ -341,7 +313,7 @@ function StreamingIndicator({
           chatId: activeChatId,
           role: "assistant",
           characterId: streamingCharacterId ?? chatCharIds[0] ?? null,
-          content: streamBuffer || (thinkingBuffer ? "Thinking..." : ""),
+          content: streamBuffer || t("chat.message.thinking"),
           activeSwipeIndex: 0,
           extra: {
             displayText: null,
@@ -370,15 +342,18 @@ function RegeneratingMessageContent({
 }: {
   msg: MessageWithSwipes;
 } & Omit<ComponentProps<typeof ChatMessage>, "message" | "isStreaming">) {
+  const { t } = useTranslation();
   const streamBuffer = useThrottledStreamBuffer();
   const thinkingBuffer = useChatStore((s) => s.thinkingBuffer);
   // Strip old-swipe attachments so a previous illustration doesn't linger
-  // while the new swipe's text is streaming in.
+  // while the new swipe's text is streaming in. The same applies to old
+  // reasoning: expose the action only after this swipe receives its first
+  // reasoning chunk.
   const parsedExtra = typeof msg.extra === "string" ? JSON.parse(msg.extra) : (msg.extra ?? {});
-  const cleanExtra = { ...parsedExtra, attachments: null, thinking: thinkingBuffer || parsedExtra.thinking };
+  const cleanExtra = { ...parsedExtra, attachments: null, thinking: thinkingBuffer || null };
   return (
     <ChatMessage
-      message={{ ...msg, extra: cleanExtra, content: streamBuffer || (thinkingBuffer ? "Thinking..." : "") }}
+      message={{ ...msg, extra: cleanExtra, content: streamBuffer || t("chat.message.thinking") }}
       isStreaming
       {...rest}
     />
@@ -427,7 +402,7 @@ function groupPathEnabled(groupId: string | null, groupsById: Map<string, Prompt
   return true;
 }
 
-function resolveChatSummaryInjectionHint(
+function resolveChatSummaryInjectionHintKey(
   presetFull: { sections: PromptSection[]; groups: PromptGroup[] } | null | undefined,
 ): string | null {
   if (!presetFull) return null;
@@ -443,15 +418,15 @@ function resolveChatSummaryInjectionHint(
   );
 
   if (summarySections.length === 0) {
-    return "Enabled summaries will be added at the end of the system prompt. Add an enabled Chat Summary marker to the active preset to choose a specific position.";
+    return "chat.summary.injectionHint.missingMarker";
   }
   if (activeSummarySections.length > 0) {
-    return "Enabled summaries will be inserted where the active preset's Chat Summary marker is placed.";
+    return "chat.summary.injectionHint.activeMarker";
   }
   if (enabledSummarySections.length === 0) {
-    return "The active preset's Chat Summary marker is disabled, so enabled summaries will be added at the end of the system prompt.";
+    return "chat.summary.injectionHint.disabledMarker";
   }
-  return "The active preset's Chat Summary marker is inside a disabled group, so enabled summaries will be added at the end of the system prompt.";
+  return "chat.summary.injectionHint.disabledGroup";
 }
 
 function ActiveContextLinksButton({
@@ -465,6 +440,7 @@ function ActiveContextLinksButton({
   chatCharIds: string[];
   characterMap: CharacterMap;
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -474,8 +450,6 @@ function ActiveContextLinksButton({
   const compact = useUIStore((s) => s.centerCompact);
   const { data: lorebooks } = useLorebooks();
   const { data: presets } = usePresets();
-  const updateMeta = useUpdateChatMetadata();
-  const [editingEntry, setEditingEntry] = useState<ActiveLorebookEntry | null>(null);
   // Live scan: this panel now offers pin/disable, so it must reflect pending
   // overrides and return their state, not a replay of the last generation.
   const { data: activeLorebookScan, isLoading: activeLorebookScanLoading } = useActiveLorebookEntries(
@@ -483,18 +457,6 @@ function ActiveContextLinksButton({
     open && !!chat?.id,
     true,
   );
-
-  const setEntryOverride = (entryId: string, patch: { pinned?: boolean; enabled?: boolean }) => {
-    const current: Record<string, { ephemeral?: number | null; enabled?: boolean; pinned?: boolean }> =
-      (chatMeta.entryStateOverrides as Record<string, any>) ?? {};
-    const merged = { ...(current[entryId] ?? {}), ...patch };
-    if (merged.pinned === false) delete merged.pinned;
-    if (merged.enabled === true) delete merged.enabled;
-    const next = { ...current };
-    if (Object.keys(merged).length === 0) delete next[entryId];
-    else next[entryId] = merged;
-    if (chat?.id) updateMeta.mutate({ id: chat.id, entryStateOverrides: next });
-  };
 
   useEffect(() => {
     if (!open) return;
@@ -513,7 +475,7 @@ function ActiveContextLinksButton({
       setMobileFrame(null);
       return;
     }
-    const update = () => setMobileFrame(getMobileFloatingPanelFrame(buttonRef.current, 288));
+    const update = () => setMobileFrame(getMobileFloatingPanelFrame(buttonRef.current, 320));
     update();
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
@@ -547,9 +509,6 @@ function ActiveContextLinksButton({
   const promptPresetId = typeof chat.promptPresetId === "string" ? chat.promptPresetId : null;
   const triggeredEntries = activeLorebookScan?.entries ?? [];
   const skippedLorebookEntries = activeLorebookScan?.budgetSkippedEntries ?? [];
-  const currentLocationEntryCount = triggeredEntries.filter((entry) =>
-    entry.activationSources.includes("current_location"),
-  ).length;
   const visibleLorebookIds = Array.from(
     new Set([
       ...activeLorebookIds,
@@ -562,12 +521,6 @@ function ActiveContextLinksButton({
     const current = triggeredEntriesByLorebook.get(entry.lorebookId) ?? [];
     current.push(entry);
     triggeredEntriesByLorebook.set(entry.lorebookId, current);
-  }
-  const skippedEntriesByLorebook = new Map<string, typeof skippedLorebookEntries>();
-  for (const entry of skippedLorebookEntries) {
-    const current = skippedEntriesByLorebook.get(entry.lorebookId) ?? [];
-    current.push(entry);
-    skippedEntriesByLorebook.set(entry.lorebookId, current);
   }
   const hasLinks =
     characterIds.length > 0 ||
@@ -597,20 +550,18 @@ function ActiveContextLinksButton({
   const itemClassName =
     "marinara-chat-popover__item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--marinara-chat-chrome-panel-text)] transition-colors hover:bg-[var(--marinara-chat-chrome-highlight-bg-hover)] hover:text-[var(--marinara-chat-chrome-highlight-text)]";
   const iconClassName = "shrink-0 text-[var(--marinara-chat-chrome-panel-muted)]";
-  const entryClassName =
-    "flex min-w-0 items-center gap-1.5 rounded-md bg-[var(--marinara-chat-chrome-highlight-bg)] px-2 py-1 text-[0.625rem] text-[var(--marinara-chat-chrome-panel-muted)] ring-1 ring-[var(--marinara-chat-chrome-panel-divider)]";
   const activeContextContent = (
     <>
       <div className="flex items-center gap-2 px-2 pb-1">
         <div className={cn(ROLEPLAY_POPOVER_TITLE, "min-w-0 flex-1")}>
           <BookOpen size="0.75rem" className="shrink-0 text-[var(--muted-foreground)]" />
-          <span className="truncate">Active Context</span>
+          <span className="truncate">{t("chat.toolbar.activeContext")}</span>
         </div>
         <button
           type="button"
           onClick={() => setOpen(false)}
           className={cn(ROLEPLAY_POPOVER_CLOSE_BUTTON, "-my-1 shrink-0")}
-          aria-label="Close active context"
+          aria-label={t("chat.toolbar.closeActiveContext")}
         >
           <X size={ROLEPLAY_POPOVER_CLOSE_ICON_SIZE} />
         </button>
@@ -619,136 +570,53 @@ function ActiveContextLinksButton({
         {characterIds.map((id, index) => (
           <button key={id} type="button" role="menuitem" className={itemClassName} onClick={() => openCharacter(id)}>
             <User size="0.8125rem" className={iconClassName} />
-            <span className="min-w-0 flex-1 truncate">{characterMap.get(id)?.name ?? `Character ${index + 1}`}</span>
-            <span className="shrink-0 text-[0.625rem] text-foreground/45">Card</span>
+            <span className="min-w-0 flex-1 truncate">
+              {characterMap.get(id)?.name ?? t("chat.toolbar.characterFallback", { number: index + 1 })}
+            </span>
+            <span className="shrink-0 text-[0.625rem] text-foreground/45">{t("editor.tabs.card")}</span>
           </button>
         ))}
-        {currentLocationEntryCount > 0 && (
-          <div className="flex items-center gap-1.5 rounded-md bg-sky-400/10 px-2 py-1.5 text-[0.625rem] font-semibold text-sky-200 ring-1 ring-sky-400/20">
-            <MapPin size="0.6875rem" /> Current location · {currentLocationEntryCount}{" "}
-            {currentLocationEntryCount === 1 ? "entry" : "entries"}
-          </div>
-        )}
         {visibleLorebookIds.map((id, index) => {
           const entries = triggeredEntriesByLorebook.get(id) ?? [];
-          const skippedEntries = skippedEntriesByLorebook.get(id) ?? [];
           return (
-            <div key={id} className="space-y-1">
-              <button type="button" role="menuitem" className={itemClassName} onClick={() => openLorebook(id)}>
-                <BookOpen size="0.8125rem" className={iconClassName} />
-                <span className="min-w-0 flex-1 truncate">{lorebookNameById.get(id) ?? `Lorebook ${index + 1}`}</span>
-                <span className="shrink-0 text-[0.625rem] text-foreground/45">
-                  {entries.length > 0 ? `${entries.length} hit${entries.length === 1 ? "" : "s"}` : "Lorebook"}
-                </span>
-              </button>
-              {entries.length > 0 && (
-                <div className="ml-6 space-y-1 border-l border-foreground/10 pl-2">
-                  {entries.map((entry) => {
-                    const statusStyle = ACTIVE_CONTEXT_STATUS_STYLE[getActiveContextEntryStatus(entry)];
-                    return (
-                      <div
-                        key={entry.id}
-                        className={cn(entryClassName, "border", statusStyle.row, entry.disabled && "opacity-40")}
-                        title={entry.content || entry.name}
-                      >
-                        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusStyle.dot)} />
-                        <span
-                          className={cn(
-                            "min-w-0 flex-1 truncate",
-                            entry.disabled && "line-through decoration-[var(--muted-foreground)]",
-                          )}
-                        >
-                          {entry.name}
-                        </span>
-                        <span
-                          className={cn("shrink-0 rounded px-1 py-0.5 text-[0.5rem] font-semibold", statusStyle.badge)}
-                        >
-                          {statusStyle.label}
-                        </span>
-                        {entry.pinned && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-violet-200 ring-1 ring-violet-400/25">
-                            <Pin size="0.5rem" /> Pinned
-                          </span>
-                        )}
-                        {entry.activationSources.includes("current_location") && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-400/15 px-1 py-0.5 text-[0.5rem] font-semibold text-sky-200">
-                            <MapPin size="0.5rem" /> Location
-                          </span>
-                        )}
-                        <span className="shrink-0 text-foreground/40">#{entry.order}</span>
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setEntryOverride(entry.id, { pinned: !entry.pinned });
-                          }}
-                          aria-pressed={entry.pinned === true}
-                          aria-label={
-                            entry.pinned ? `Unpin ${entry.name}` : `Pin ${entry.name} to every generation in this chat`
-                          }
-                          title={entry.pinned ? "Unpin from this chat" : "Pin to this chat — always active, no keyword needed"}
-                          className={cn(
-                            "shrink-0 rounded p-0.5 hover:bg-white/10",
-                            entry.pinned ? "text-violet-300" : "text-foreground/40 hover:text-foreground/80",
-                          )}
-                        >
-                          <Pin size="0.6875rem" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setEntryOverride(entry.id, { enabled: entry.disabled === true });
-                          }}
-                          aria-pressed={entry.disabled === true}
-                          aria-label={entry.disabled ? `Re-enable ${entry.name}` : `Disable ${entry.name} for this chat`}
-                          title={entry.disabled ? "Re-enable for this chat" : "Disable for this chat only"}
-                          className={cn(
-                            "shrink-0 rounded p-0.5 hover:bg-white/10",
-                            entry.disabled ? "text-red-300" : "text-foreground/40 hover:text-foreground/80",
-                          )}
-                        >
-                          {entry.disabled ? <EyeOff size="0.6875rem" /> : <Eye size="0.6875rem" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setEditingEntry(entry);
-                          }}
-                          aria-label={`Quick-edit ${entry.name}`}
-                          title="Quick-edit this entry's keys and content"
-                          className="shrink-0 rounded p-0.5 text-foreground/40 hover:bg-white/10 hover:text-foreground/80"
-                        >
-                          <Pencil size="0.6875rem" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {skippedEntries.length > 0 && (
-                <div className="ml-6 rounded-md bg-amber-500/10 px-2 py-1 text-[0.625rem] leading-relaxed text-amber-100/80 ring-1 ring-amber-500/20">
-                  {skippedEntries.length} matching {skippedEntries.length === 1 ? "entry was" : "entries were"} skipped
-                  {skippedEntries.some((entry) => entry.blockedBy === "location")
-                    ? " by the current-location context cap."
-                    : " by token budget."}
-                </div>
-              )}
-            </div>
+            <button
+              key={id}
+              type="button"
+              role="menuitem"
+              className={itemClassName}
+              onClick={() => openLorebook(id)}
+            >
+              <BookOpen size="0.8125rem" className={iconClassName} />
+              <span className="min-w-0 flex-1 truncate">
+                {lorebookNameById.get(id) ?? t("chat.toolbar.lorebookFallback", { number: index + 1 })}
+              </span>
+              <span className="shrink-0 text-[0.625rem] text-foreground/45">
+                {entries.length > 0
+                  ? t("chat.toolbar.lorebookHits", { count: entries.length })
+                  : t("chat.toolbar.lorebook")}
+              </span>
+            </button>
           );
         })}
-        {activeLorebookScanLoading && visibleLorebookIds.length > 0 && (
-          <div className="flex items-center gap-2 px-2 py-1.5 text-[0.625rem] text-foreground/50">
-            <Loader2 size="0.6875rem" className="animate-spin" />
-            Scanning active lorebook entries...
+        {(activeLorebookScanLoading || visibleLorebookIds.length > 0) && (
+          <div className="mt-2 border-t border-[var(--marinara-chat-chrome-panel-divider)] pt-2">
+            <Suspense
+              fallback={
+                <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted-foreground)]">
+                  <Loader2 size="0.75rem" className="animate-spin" />
+                  {t("chat.toolbar.loadingActiveContext")}
+                </div>
+              }
+            >
+              <ActiveLorebookEntriesContent chatId={chat.id} />
+            </Suspense>
           </div>
         )}
         {promptPresetId && (
           <button type="button" role="menuitem" className={itemClassName} onClick={() => openPreset(promptPresetId)}>
             <FileText size="0.8125rem" className={iconClassName} />
-            <span className="min-w-0 flex-1 truncate">{presetName ?? "Prompt preset"}</span>
-            <span className="shrink-0 text-[0.625rem] text-foreground/45">Preset</span>
+            <span className="min-w-0 flex-1 truncate">{presetName ?? t("chat.toolbar.promptPreset")}</span>
+            <span className="shrink-0 text-[0.625rem] text-foreground/45">{t("chat.toolbar.preset")}</span>
           </button>
         )}
       </div>
@@ -762,13 +630,13 @@ function ActiveContextLinksButton({
         onClick={() => {
           setOpen((prev) => {
             const nextOpen = !prev;
-            setMobileFrame(nextOpen && isMobile ? getMobileFloatingPanelFrame(buttonRef.current, 288) : null);
+            setMobileFrame(nextOpen && isMobile ? getMobileFloatingPanelFrame(buttonRef.current, 320) : null);
             return nextOpen;
           });
         }}
         className={getChatToolbarButtonClass({ compact, open })}
-        title="Active Context"
-        aria-label="Active Context"
+        title={t("chat.toolbar.activeContext")}
+        aria-label={t("chat.toolbar.activeContext")}
         aria-haspopup="menu"
         aria-expanded={open}
       >
@@ -781,6 +649,8 @@ function ActiveContextLinksButton({
             <div
               ref={panelRef}
               role="menu"
+              data-chat-floating-panel
+              data-component="RoleplayActiveContextPanel"
               className={cn(ROLEPLAY_POPOVER_SHELL, ROLEPLAY_POPOVER_SCROLL_AREA, "fixed z-[9999] overflow-y-auto p-2")}
               style={{
                 top: mobileFrame.top,
@@ -797,16 +667,17 @@ function ActiveContextLinksButton({
           <div
             ref={panelRef}
             role="menu"
+            data-chat-floating-panel
+            data-component="RoleplayActiveContextPanel"
             className={cn(
               ROLEPLAY_POPOVER_SHELL,
               ROLEPLAY_POPOVER_SCROLL_AREA,
-              "absolute right-0 top-full z-50 mt-2 max-h-[min(32rem,calc(100vh-6rem))] w-72 overflow-y-auto p-2",
+              "absolute right-0 top-full z-50 mt-2 max-h-[min(32rem,calc(100vh-6rem))] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto p-2",
             )}
           >
             {activeContextContent}
           </div>
         ))}
-      {editingEntry && <QuickEditEntryModal entry={editingEntry} onClose={() => setEditingEntry(null)} />}
     </div>
   );
 }
@@ -846,12 +717,25 @@ function SummaryButton({
   totalMessageCount: number;
   promptPresetId?: string | null;
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<ComponentProps<typeof SummaryPopover>["anchor"]>(null);
   const compact = useUIStore((s) => s.centerCompact);
   const { data: presetFull } = usePresetFull(promptPresetId ?? null);
-  const summaryInjectionHint = useMemo(() => resolveChatSummaryInjectionHint(presetFull), [presetFull]);
+  const summaryInjectionHintKey = useMemo(() => resolveChatSummaryInjectionHintKey(presetFull), [presetFull]);
+  const summaryInjectionHint = summaryInjectionHintKey ? t(summaryInjectionHintKey) : null;
+  const enabledSummaryCount = useMemo(
+    () =>
+      normalizeChatSummaryEntries(summaryEntries, {
+        legacySummary: summary,
+      }).filter((entry) => entry.enabled).length,
+    [summary, summaryEntries],
+  );
+  const summaryButtonLabel =
+    enabledSummaryCount > 0
+      ? t("chat.summary.toolbarLabelWithCount", { count: enabledSummaryCount })
+      : t("chat.summary.toolbarLabel");
   const readSummaryAnchor = useCallback((): ComponentProps<typeof SummaryPopover>["anchor"] => {
     const button = buttonRef.current;
     if (!button || typeof window === "undefined") return null;
@@ -904,14 +788,25 @@ function SummaryButton({
     <div className="relative" onClick={(e) => e.stopPropagation()}>
       <button
         ref={buttonRef}
+        data-chat-toolbar-panel-action="summary"
         onClick={() => {
           setAnchor(readSummaryAnchor());
           setOpen(!open);
         }}
-        className={getChatToolbarButtonClass({ active: !!summary, compact, open })}
-        title="Chat Summary"
+        aria-label={summaryButtonLabel}
+        className={getChatToolbarButtonClass({
+          compact,
+          open,
+          sizeClassName: "relative h-8 w-8",
+        })}
+        title={summaryButtonLabel}
       >
         <ScrollText size="0.875rem" />
+        {enabledSummaryCount > 0 && (
+          <span className="absolute -right-1 -top-1 flex min-w-4 justify-center rounded-full bg-[var(--marinara-chat-chrome-highlight-bg)] px-1 text-[0.5625rem] font-semibold leading-4 text-[var(--marinara-chat-chrome-panel-muted)]">
+            {enabledSummaryCount}
+          </span>
+        )}
       </button>
       {open && (
         <Suspense fallback={null}>
@@ -956,6 +851,7 @@ function AuthorNotesButton({
   renderPanel: boolean;
   mobilePanel: boolean;
 }) {
+  const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -970,6 +866,7 @@ function AuthorNotesButton({
     const handle = (e: PointerEvent) => {
       const target = e.target as Node;
       if (ref.current?.contains(target) || panelRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-macro-modal]")) return;
       // On mobile, the virtual keyboard opening can synthesise a pointer/mouse
       // event outside the panel that would otherwise close it mid-edit; don't
       // dismiss while a field inside the panel is focused. Mobile-only: on desktop
@@ -1053,7 +950,8 @@ function AuthorNotesButton({
           onOpenChange(nextOpen);
         }}
         className={getChatToolbarButtonClass({ active: hasNotes, compact, open })}
-        title="Author's Notes"
+        title={t("chat.toolbar.authorNotes")}
+        aria-label={t("chat.toolbar.authorNotes")}
       >
         <PenLine size="0.875rem" />
       </button>
@@ -1083,7 +981,7 @@ function AuthorNotesButton({
                   fallback={
                     <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted-foreground)]">
                       <Loader2 size="0.75rem" className="animate-spin" />
-                      Loading author's notes...
+                      {t("chat.toolbar.loadingAuthorNotes")}
                     </div>
                   }
                 >
@@ -1114,7 +1012,7 @@ function AuthorNotesButton({
                   fallback={
                     <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted-foreground)]">
                       <Loader2 size="0.75rem" className="animate-spin" />
-                      Loading author's notes...
+                      {t("chat.toolbar.loadingAuthorNotes")}
                     </div>
                   }
                 >
@@ -1199,7 +1097,11 @@ type RoleplaySurfaceProps = {
   onEdit: (messageId: string, content: string) => void;
   onSetActiveSwipe: (messageId: string, index: number) => void;
   onToggleConversationStart: (messageId: string, current: boolean) => void;
-  onToggleHiddenFromAI: (messageId: string, current: boolean) => void;
+  onToggleHiddenFromAI: (
+    messageId: string,
+    hiddenFromAll: boolean,
+    hiddenFromAICharacterIds?: string[],
+  ) => void;
   onPeekPrompt: () => void;
   onBranch?: (messageId: string) => void;
   onCloneSceneFromHere?: (messageId: string) => void;
@@ -1356,6 +1258,8 @@ export function ChatRoleplaySurface({
   onSelectAllBelowSelection,
   isGrouped,
 }: RoleplaySurfaceProps) {
+  const { t: localizeUi } = useUiTranslation();
+  const { t } = useTranslation();
   useRenderTimer("rp-surface"); // [#3104 diagnostic]
   const isStreamCommitted = useChatStore((s) => s.committedStreamChatIds.has(activeChatId));
   const streamedMessageId = useChatStore((s) => s.streamedMessageIds.get(activeChatId) ?? null);
@@ -1367,6 +1271,7 @@ export function ChatRoleplaySurface({
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
   const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
   const chatBackgroundBlur = useUIStore((s) => s.chatBackgroundBlur);
+  const roleplayReducedPaintEffects = useUIStore((s) => s.roleplayReducedPaintEffects);
   const initialLoadSettledRef = useRef(false);
   const prevMessageKeysRef = useRef<Set<string>>(new Set());
   const seenMessageKeysRef = useRef(roleplayNotificationSeenKeys);
@@ -1590,7 +1495,10 @@ export function ChatRoleplaySurface({
   return (
     <div data-component="ChatArea.Roleplay" className="flex flex-1 overflow-hidden">
       <div
-        className="rpg-chat-area mari-chat-area mari-card-css relative flex flex-1 flex-col overflow-hidden"
+        className={cn(
+          "rpg-chat-area mari-chat-area mari-card-css relative flex flex-1 flex-col overflow-hidden",
+          roleplayReducedPaintEffects && "mari-rp-reduced-paint",
+        )}
         data-chat-mode="roleplay"
         style={{ isolation: "isolate" }}
       >
@@ -1639,8 +1547,6 @@ export function ChatRoleplaySurface({
                     <Suspense fallback={null}>
                       <RoleplayHUD
                         chatId={chat.id}
-                        characterCount={chatCharIds.length}
-                        layout="top"
                         isStreaming={isStreaming}
                         onRetriggerTrackers={onRerunTrackers}
                         onRetryFailedAgents={onRetryFailedAgents}
@@ -1707,17 +1613,27 @@ export function ChatRoleplaySurface({
                       renderPanel={!compactToolbarOwnsAuthorNotes}
                       mobilePanel={false}
                     />
-                    <ChatToolbarButton icon={<Image size="0.875rem" />} title="Gallery" onClick={onOpenGallery} />
+                    <ChatToolbarButton
+                      icon={<Image size="0.875rem" />}
+                      title={t("chat.toolbar.gallery")}
+                      panelAction="gallery"
+                      onClick={onOpenGallery}
+                    />
                     {chat?.connectedChatId && (
                       <ChatToolbarButton
                         icon={<ArrowRightLeft size="0.875rem" />}
-                        title={linkedChatName ? `Switch to ${linkedChatName}` : "Connected chat"}
+                        title={
+                          linkedChatName
+                            ? t("chat.toolbar.switchTo", { name: linkedChatName })
+                            : t("chat.toolbar.connectedChat")
+                        }
                         onClick={() => useChatStore.getState().setActiveChatId(chat.connectedChatId!)}
                       />
                     )}
                     <ChatToolbarButton
                       icon={<Settings2 size="0.875rem" />}
-                      title="Chat Settings"
+                      title={t("chat.toolbar.settings")}
+                      panelAction="settings"
                       onClick={onOpenSettings}
                     />
                   </ChatToolbarMenu>
@@ -1742,8 +1658,6 @@ export function ChatRoleplaySurface({
                       <Suspense fallback={null}>
                         <RoleplayHUD
                           chatId={chat.id}
-                          characterCount={chatCharIds.length}
-                          layout="top"
                           isStreaming={isStreaming}
                           onRetriggerTrackers={onRerunTrackers}
                           onRetryFailedAgents={onRetryFailedAgents}
@@ -1811,17 +1725,27 @@ export function ChatRoleplaySurface({
                           renderPanel={compactToolbarOwnsAuthorNotes}
                           mobilePanel
                         />
-                        <ChatToolbarButton icon={<Image size="0.875rem" />} title="Gallery" onClick={onOpenGallery} />
+                        <ChatToolbarButton
+                          icon={<Image size="0.875rem" />}
+                          title={t("chat.toolbar.gallery")}
+                          panelAction="gallery"
+                          onClick={onOpenGallery}
+                        />
                         {chat?.connectedChatId && (
                           <ChatToolbarButton
                             icon={<ArrowRightLeft size="0.875rem" />}
-                            title={linkedChatName ? `Switch to ${linkedChatName}` : "Connected chat"}
+                            title={
+                              linkedChatName
+                                ? t("chat.toolbar.switchTo", { name: linkedChatName })
+                                : t("chat.toolbar.connectedChat")
+                            }
                             onClick={() => useChatStore.getState().setActiveChatId(chat.connectedChatId!)}
                           />
                         )}
                         <ChatToolbarButton
                           icon={<Settings2 size="0.875rem" />}
-                          title="Chat Settings"
+                          title={t("chat.toolbar.settings")}
+                          panelAction="settings"
                           onClick={onOpenSettings}
                         />
                       </ChatToolbarMenu>
@@ -1882,17 +1806,27 @@ export function ChatRoleplaySurface({
                         renderPanel={compactToolbarOwnsAuthorNotes}
                         mobilePanel
                       />
-                      <ChatToolbarButton icon={<Image size="0.875rem" />} title="Gallery" onClick={onOpenGallery} />
+                      <ChatToolbarButton
+                        icon={<Image size="0.875rem" />}
+                        title={t("chat.toolbar.gallery")}
+                        panelAction="gallery"
+                        onClick={onOpenGallery}
+                      />
                       {chat?.connectedChatId && (
                         <ChatToolbarButton
                           icon={<ArrowRightLeft size="0.875rem" />}
-                          title={linkedChatName ? `Switch to ${linkedChatName}` : "Connected chat"}
+                          title={
+                            linkedChatName
+                              ? t("chat.toolbar.switchTo", { name: linkedChatName })
+                              : t("chat.toolbar.connectedChat")
+                          }
                           onClick={() => useChatStore.getState().setActiveChatId(chat.connectedChatId!)}
                         />
                       )}
                       <ChatToolbarButton
                         icon={<Settings2 size="0.875rem" />}
-                        title="Chat Settings"
+                        title={t("chat.toolbar.settings")}
+                        panelAction="settings"
                         onClick={onOpenSettings}
                       />
                     </ChatToolbarMenu>
@@ -1907,7 +1841,7 @@ export function ChatRoleplaySurface({
               </Suspense>
             )}
 
-            <div className={cn("absolute inset-0 z-10 overflow-hidden", TRACKER_FOREGROUND_AVOIDANCE_CLASS)}>
+            <div className="absolute inset-0 z-10 overflow-hidden">
               <div
                 ref={scrollRef}
                 data-chat-scroll
@@ -1933,9 +1867,7 @@ export function ChatRoleplaySurface({
                         <Loader2 size="0.75rem" className="animate-spin" />
                       ) : (
                         <ChevronUp size="0.75rem" />
-                      )}
-                      Load More
-                    </button>
+                      )}{localizeUi("ui.chat.chatroleplaysurface.loadMore")}</button>
                   </div>
                 )}
 
@@ -2069,11 +2001,11 @@ export function ChatRoleplaySurface({
             </div>
             <PinnedImageOverlay activeChatId={activeChatId} includeSceneVideos />
 
-            <div
-              ref={inputChromeRef}
-              className={cn("pointer-events-none absolute inset-x-0 bottom-0 z-30", TRACKER_FOREGROUND_AVOIDANCE_CLASS)}
-            >
-              <div className={cn("mari-roleplay-input-column pointer-events-auto relative mx-auto px-3 md:px-0")}>
+            <div ref={inputChromeRef} className="pointer-events-none absolute inset-x-0 bottom-0 z-30">
+              <div
+                data-roleplay-chat-column="true"
+                className="mari-roleplay-input-column pointer-events-auto relative mx-auto px-3 md:px-0"
+              >
                 {chatMeta.sceneStatus === "active" && (
                   <EndSceneBar
                     sceneChatId={activeChatId}

@@ -1,8 +1,8 @@
 import { Component, useCallback, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
+import type { PresentCharacter } from "@marinara-engine/shared";
 import {
   normalizeTrackerFieldLocksForState,
   normalizeTrackerHiddenFields,
-  toggleTrackerFieldHidden,
   toggleTrackerFieldLock,
   type TrackerHiddenFields,
 } from "@marinara-engine/shared";
@@ -16,12 +16,14 @@ import { cn } from "../../../lib/utils";
 import { useTrackerGameState } from "../hooks/use-tracker-game-state";
 import { useTrackerFieldLockUpdater } from "../hooks/use-tracker-field-lock-updater";
 import { useTrackerPanelModel } from "../hooks/use-tracker-panel-model";
+import type { PersonaPortraitSaveSnapshot } from "../hooks/use-persona-portrait-save";
 import type { TrackerEditMode } from "../tracker-panel.types";
 import { EmptySection } from "./controls/SectionControls";
 import { TrackerSectionList } from "./TrackerSectionList";
 import { TrackerSkeleton } from "./TrackerSkeleton";
 import { TrackerSidebarHeader } from "./TrackerSidebarHeader";
 import { TrackerLockProvider } from "./TrackerLockContext";
+import { Translation, useTranslation as useUiTranslation } from "react-i18next";
 
 const TRACKER_PANEL_NEUTRAL_VARS =
   "[--accent:rgb(39_39_42)] [--accent-foreground:rgb(244_244_245)] [--background:rgb(18_18_21)] [--border:rgb(63_63_70)] [--card:rgb(24_24_27)] [--foreground:rgb(244_244_245)] [--input:rgb(63_63_70)] [--muted:rgb(39_39_42)] [--muted-foreground:rgb(161_161_170)] [--popover:rgb(24_24_27)] [--popover-foreground:rgb(244_244_245)] [--primary:rgb(212_212_216)] [--primary-foreground:rgb(18_18_21)] [--ring:rgb(161_161_170)] [--secondary:rgb(39_39_42)] [--tracker-panel-card-background:color-mix(in_srgb,var(--background)_22%,transparent)] [--tracker-panel-section-background:color-mix(in_srgb,var(--card)_6%,transparent)]";
@@ -49,13 +51,30 @@ class TrackerPanelErrorBoundary extends Component<
 
   render() {
     if (this.state.hasError) {
-      return <EmptySection>Tracker data could not be rendered.</EmptySection>;
+      return (
+        <Translation>
+          {(t) => <EmptySection>{t("ui.tracker.trackerDataSidebar.renderError")}</EmptySection>}
+        </Translation>
+      );
     }
     return this.props.children;
   }
 }
 
-export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolean } = {}) {
+export function TrackerDataSidebar({
+  detached = false,
+  fillHeight = false,
+  queuePersonaPortraitSave,
+  flushPersonaPortraitSave,
+  onToggleDetached,
+}: {
+  detached?: boolean;
+  fillHeight?: boolean;
+  queuePersonaPortraitSave: (snapshot: PersonaPortraitSaveSnapshot) => void;
+  flushPersonaPortraitSave: (personaId: string) => void;
+  onToggleDetached?: () => void;
+}) {
+  const { t: localizeUi } = useUiTranslation();
   useRenderTimer("tracker-panel"); // [#3104 diagnostic]
   const activeChatId = useChatStore((s) => s.activeChatId);
   const { patchField, patchPlayerStats, flushPatch } = useGameStatePatcher(activeChatId, "tracker-data-sidebar");
@@ -73,9 +92,11 @@ export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolea
   const setTrackerPanelSide = useUIStore((s) => s.setTrackerPanelSide);
   const setTrackerPanelSizeProfile = useUIStore((s) => s.setTrackerPanelSizeProfile);
   const { currentGameState, gameStateRefreshing, isLoadingGameState } = useTrackerGameState(activeChatId);
+  const presentCharacters: PresentCharacter[] = Array.isArray(currentGameState?.presentCharacters)
+    ? currentGameState.presentCharacters
+    : [];
   const {
     activePersona,
-    autoGenerateCharacterAvatars,
     characterSpriteLookup,
     characterTrackerConfig,
     characterTrackerSettings,
@@ -87,6 +108,7 @@ export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolea
     spriteExpressions,
   } = useTrackerPanelModel({
     activeChatId,
+    presentCharacters,
     trackerPanelSectionOrder,
     trackerPanelUseExpressionSprites,
   });
@@ -114,12 +136,6 @@ export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolea
   const toggleFieldLock = useCallback((key: string) => {
     updateFieldLocks((locks) => toggleTrackerFieldLock(locks, key));
   }, [updateFieldLocks]);
-  const toggleFieldHidden = useCallback(
-    (key: string) => {
-      updateHiddenTrackerFields((hiddenFields) => toggleTrackerFieldHidden(hiddenFields, key));
-    },
-    [updateHiddenTrackerFields],
-  );
   const hasFixedTrackerPanel = orderedTrackerSections.length > 0;
   const showTrackerSections = !!activeChatId && !isLoadingGameState && !!currentGameState && hasFixedTrackerPanel;
   const trackerPanelHasCustomBackground =
@@ -165,18 +181,19 @@ export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolea
         lockMode={lockMode}
         hideMode={hideMode}
         onToggleFieldLock={toggleFieldLock}
-        onToggleFieldHidden={toggleFieldHidden}
         onUpdateFieldLocks={updateFieldLocks}
         onUpdateHiddenFields={updateHiddenTrackerFields}
       >
         <TrackerSidebarHeader
           trackerPanelSide={trackerPanelSide}
           sizeProfile={trackerPanelSizeProfile}
+          detached={detached}
           activeEditMode={activeEditMode}
           onSetEditMode={setActiveEditMode}
           onSetSide={setTrackerPanelSide}
           onSetSizeProfile={setTrackerPanelSizeProfile}
-          onClose={() => setTrackerPanelOpen(false)}
+          onToggleDetached={onToggleDetached}
+          onClose={() => setTrackerPanelOpen(false, activeChatId)}
         />
 
         <div className={cn("relative z-10", fillHeight && "min-h-0 flex-1 overflow-y-auto")}>
@@ -185,7 +202,6 @@ export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolea
               <TrackerSectionList
                 activeChatId={activeChatId}
                 activePersona={activePersona}
-                autoGenerateCharacterAvatars={autoGenerateCharacterAvatars}
                 characterSpriteLookup={characterSpriteLookup}
                 characterTrackerConfig={characterTrackerConfig}
                 characterTrackerSettings={characterTrackerSettings}
@@ -209,19 +225,20 @@ export function TrackerDataSidebar({ fillHeight = false }: { fillHeight?: boolea
                 toggleTrackerPanelSectionCollapsed={toggleTrackerPanelSectionCollapsed}
                 deleteMode={deleteMode}
                 addMode={addMode}
-                hideMode={hideMode}
+                queuePersonaPortraitSave={queuePersonaPortraitSave}
+                flushPersonaPortraitSave={flushPersonaPortraitSave}
               />
             </TrackerPanelErrorBoundary>
           ) : null}
 
           {!activeChatId ? (
-            <EmptySection>Select a chat to view tracker data.</EmptySection>
+            <EmptySection>{localizeUi("ui.trackerPanel.trackerdatasidebar.selectAChatToViewTrackerData")}</EmptySection>
           ) : isLoadingGameState ? (
             <TrackerSkeleton />
           ) : !currentGameState ? (
-            <EmptySection>No tracker data yet.</EmptySection>
+            <EmptySection>{localizeUi("ui.trackerPanel.trackerdatasidebar.noTrackerDataYet")}</EmptySection>
           ) : !hasFixedTrackerPanel ? (
-            <EmptySection>No enabled tracker panels.</EmptySection>
+            <EmptySection>{localizeUi("ui.trackerPanel.trackerdatasidebar.noEnabledTrackerPanels")}</EmptySection>
           ) : null}
         </div>
       </TrackerLockProvider>

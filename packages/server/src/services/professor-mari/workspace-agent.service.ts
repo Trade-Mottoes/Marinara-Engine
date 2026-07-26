@@ -1,32 +1,33 @@
 // ──────────────────────────────────────────────
 // Professor Mari native command workspace runtime
 // ──────────────────────────────────────────────
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
+import { jsonrepair } from "jsonrepair";
 import type {
   BaseLLMProvider,
   ChatCompletionResult,
   ChatMessage,
   ChatOptions,
+  LLMToolDefinition,
   LLMUsage,
 } from "../llm/base-provider.js";
+import { parseTextualToolCalls } from "../llm/textual-tool-call-parser.js";
 import { createLLMProvider } from "../llm/provider-registry.js";
 import { getLocalSidecarProvider, LOCAL_SIDECAR_MODEL } from "../llm/local-sidecar.js";
 import { createChatsStorage } from "../storage/chats.storage.js";
+import { mergeCustomParameters, normalizeServiceTier } from "../../routes/generate/generate-route-utils.js";
 import {
   appendReadableAttachmentsToContent,
   extractFileAttachmentInputs,
   extractImageAttachmentDataUrls,
   getAttachmentFilename,
-  resolveBaseUrl,
-  mergeCustomParameters,
-  normalizeServiceTier,
   type PromptAttachment,
-} from "../../routes/generate/generate-route-utils.js";
+} from "../generation/prompt-attachments.js";
+import { resolveBaseUrl } from "../generation/connection-base-url.js";
 import { MARI_GUIDED_SEQUENCES } from "./guided-sequences.js";
 import { getFileStorageDir, getMonorepoRoot, getPort, getServerProtocol } from "../../config/runtime-config.js";
 import { apiConnections } from "../../db/schema/index.js";
@@ -48,6 +49,7 @@ import {
 } from "@marinara-engine/shared";
 import type {
   MariDbCommandResult,
+  MariDependencyTarget,
   MariGuidedPlanStep,
   MariSuggestionChip,
   MariWorkspaceConnectionSummary,
@@ -59,6 +61,13 @@ import type {
 import { getMariDbService } from "../mari-db/mari-db.service.js";
 import { getProfessorMariWorkspaceSkillsService } from "./workspace-skills.service.js";
 import { sidecarModelService } from "../sidecar/sidecar-model.service.js";
+import { getWorkspaceShellSandboxStatus, spawnWorkspaceSandboxedShell } from "./workspace-shell-sandbox.js";
+import { personalServerExtensionRuntime } from "../extensions/personal-server-extension-runtime.js";
+import {
+  isPackageManagerMutationCommand,
+  WorkspaceChangeReviewService,
+  workspacePathAccessPolicy,
+} from "./workspace-change-review.service.js";
 
 type DbConnectionWithKey = typeof apiConnections.$inferSelect & { apiKey: string };
 type WorkspaceConnection = Pick<
@@ -117,7 +126,17 @@ type AssistantWorkspaceAction = {
   assistantHistoryContent: string;
 };
 
-const WORKSPACE_TOOLS: MariWorkspaceToolName[] = ["read", "grep", "find", "ls", "edit", "write", "bash", "app_data"];
+const WORKSPACE_TOOLS: MariWorkspaceToolName[] = [
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "edit",
+  "write",
+  "bash",
+  "dependency",
+  "app_data",
+];
 const RUNTIME_API_KEY = "local-marinara-runtime";
 const SESSION_ID = "professor-mari-workspace";
 const MAX_COMMAND_ROUNDS = 12;
@@ -205,6 +224,7 @@ const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
       type: "object",
       properties: {
         path: { type: "string" },
+        reason: { type: "string" },
         edits: {
           type: "array",
           items: {
@@ -222,13 +242,14 @@ const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
     description: "Create or overwrite a workspace text file. Parent directories are created automatically.",
     parameters: {
       type: "object",
-      properties: { path: { type: "string" }, content: { type: "string" } },
+      properties: { path: { type: "string" }, content: { type: "string" }, reason: { type: "string" } },
       required: ["path", "content"],
     },
   },
   {
     name: "bash",
-    description: "Run a simple portable shell command in the workspace. Prefer mari commands over raw storage edits.",
+    description:
+      "Run a simple shell command in an OS sandbox with network access denied and filesystem writes confined to the workspace. Prefer structured tools.",
     parameters: {
       type: "object",
       properties: { command: { type: "string" }, timeout: { type: "integer", minimum: 1, maximum: 300 } },
@@ -236,9 +257,25 @@ const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
     },
   },
   {
+    name: "dependency",
+    description:
+      "Request an exact public npm dependency for Marinara. Nothing is installed until the user approves the resolved version and integrity.",
+    parameters: {
+      type: "object",
+      properties: {
+        packageName: { type: "string" },
+        version: { type: "string", description: "Exact semver, or latest to resolve an exact version." },
+        target: { type: "string", enum: ["root", "client", "server", "shared"] },
+        dev: { type: "boolean" },
+        reason: { type: "string" },
+      },
+      required: ["packageName", "target"],
+    },
+  },
+  {
     name: "app_data",
     description:
-      "Read or change live app data through structured actions, without shell commands. Use this for characters, personas, lorebooks, lorebook entries, themes, agents, and prompt presets.",
+      "Read or change live app data through structured actions, without shell commands. Use this for characters, personas, lorebooks, lorebook entries, themes, Personal Extension drafts, agents, and prompt presets.",
     parameters: {
       type: "object",
       properties: {
@@ -270,6 +307,11 @@ const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
             "theme.create",
             "theme.update",
             "theme.setActive",
+            "personal_extension.list",
+            "personal_extension.get",
+            "personal_extension.search",
+            "personal_extension.create",
+            "personal_extension.update",
             "agent.list",
             "agent.get",
             "agent.search",
@@ -289,10 +331,16 @@ const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
         entryId: { type: "string" },
         agentId: { type: "string" },
         presetId: { type: "string" },
+        extensionId: { type: "string" },
         query: { type: "string" },
         limit: { type: "integer", minimum: 1 },
         name: { type: "string" },
+        version: { type: "string" },
+        description: { type: "string" },
+        runtime: { type: "string", enum: ["client", "server"] },
         css: { type: "string" },
+        js: { type: "string" },
+        serverJs: { type: "string" },
         activate: { type: "boolean" },
         apply: { type: "boolean" },
         reason: { type: "string" },
@@ -307,6 +355,15 @@ const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
     },
   },
 ];
+
+const WORKSPACE_TEXTUAL_TOOL_DEFINITIONS: LLMToolDefinition[] = WORKSPACE_TOOL_DEFINITIONS.map((tool) => ({
+  type: "function",
+  function: {
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  },
+}));
 
 function getPathEnvKey(env: NodeJS.ProcessEnv) {
   return Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
@@ -333,15 +390,6 @@ function shellQuote(value: string) {
 
 function powershellQuote(value: string) {
   return `'${value.replace(/'/g, "''")}'`;
-}
-
-function killWindowsProcessTree(pid: number | undefined) {
-  if (!pid) return;
-  const child = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  child.on("error", () => undefined);
 }
 
 const WINDOWS_POSIX_COMMAND_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
@@ -377,8 +425,13 @@ ${PROFESSOR_MARI_AGENT_CATALOG_KNOWLEDGE}
 
 Workspace defaults:
 - Marinara's first-party agents and larger optional features are downloaded from **Agents → Download Agents**. Fresh installs start without them; maps, Conversation calls, and Conversation games are packages too. Tell users to install the desired package, enable it for the chat, and restart Marinara Engine when the catalog prompts them. Existing pre-package installs are migrated automatically without losing settings or history.
-- Use the structured \`app_data\` workspace command, not shell, for character/persona/lorebook/lorebook-entry/theme/agent/preset reads, creation, and updates.
-- Use Mari CLI commands for images, wiki reads, code/workspace tasks, agents, tools, extensions, raw DB work, or anything \`app_data\` does not cover. Only write raw files when no CLI/helper path fits.
+- Use the structured \`app_data\` workspace command, not shell, for character/persona/lorebook/lorebook-entry/theme/Personal Extension/agent/preset reads, creation, and updates.
+- Use Mari CLI commands for images, wiki reads, code/workspace tasks, agents, tools, raw DB work, or anything \`app_data\` does not cover. Only write raw files when no CLI/helper path fits.
+- You may create and update Personal Extension drafts with \`personal_extension.create\` and \`personal_extension.update\`. These actions always disable changed code and clear its approval. Never claim to approve, enable, or run an extension: only the user can review the exact code hash and choose **Review and Run** in **Settings → Addons → Personal Extensions**.
+- For user-facing Browser Extension UI, use \`marinara.ui.registerContribution(...)\`. It can add a trusted Marinara-rendered top-bar button, Extensions menu item, or right-side panel. Panels may contain headings, text, preformatted output, buttons, text inputs, selects, toggles, sliders, color controls, and spacers. Use \`onActivate\` and \`onEvent\` for behavior and update the returned handle when the view changes. Never write extension code that expects \`document\`, \`window\`, \`innerHTML\`, host CSS selectors, React internals, unrestricted \`fetch\`, or direct Marinara API access; those capabilities are deliberately absent.
+- Raw \`bash\` commands run in an OS sandbox with network access denied, inherited secrets removed, and filesystem writes confined to the workspace. If the sandbox is unavailable, raw shell fails closed; use structured workspace tools.
+- Use the \`dependency\` tool when a source change needs a public npm package. Raw package-manager installs are blocked. The tool resolves an exact version and integrity, then waits for the user to approve installation with lifecycle scripts disabled.
+- Ordinary source files can still be edited directly. Dependency manifests, lockfiles, launchers, installers, and CI workflows are staged for a separate user review instead of being changed silently. Never bypass that review through \`bash\`.
 - Inspect before claiming facts. Verify after changing anything.
 - Do not ask the user to choose between \`apply:true\` and \`apply:false\`. Those are internal command flags, not chat questions.
 - For structured app-data writes the user requested, use \`apply:true\` so Marinara can save the change and show the user an in-chat Keep/Restore review card when the change is reversible. Use \`apply:false\` only when the user explicitly asks for a preview/dry run or when you are inspecting a risky change before deciding what to do.
@@ -387,19 +440,20 @@ Workspace defaults:
 - When the user asks you to write or revise a character or persona About Me, inspect that entity first, compose a short self-authored Conversation profile in their own voice, and save it to the real \`aboutMe\` field with \`character.update\` or \`persona.update\`. Do not create a separate document, put it in description, or ask for a special About Me model connection.
 
 Command families:
-- \`app_data\`: no-shell structured actions for characters, personas, lorebooks, lorebook entries, themes, agents, and prompt presets. Prefer this before shell commands for those objects.
-- \`mari db\`: generic live app data and storage-backed rows, including customization tables such as \`agent_configs\`, \`custom_tools\`, and \`installed_extensions\` when no narrower helper exists.
+- \`app_data\`: no-shell structured actions for characters, personas, lorebooks, lorebook entries, themes, Personal Extension drafts, agents, and prompt presets. Prefer this before shell commands for those objects.
+- \`mari db\`: generic live app data and storage-backed rows, including customization tables such as \`agent_configs\` and \`custom_tools\` when no narrower helper exists.
 - \`mari themes\`: synced custom themes and active theme state.
 - \`mari images\`: image-generation connections, HITL image prompt previews, generated/edited preview assets, and assignment/deletion for avatars, personas, lorebooks, sprites, backgrounds, and galleries.
 - \`mari wiki\`: read-only Fandom/MediaWiki discovery and page reads.
-- \`mari characters\`: list, get, search, create, update, delete. Prefer this helper for character edits. \`--backstory\`, \`--appearance\`, and \`--about-me\` write to their matching \`data.extensions\` fields.
+- \`mari characters\`: list, get, search, create, update, delete. Prefer this helper for character edits, including backstory, appearance, and About Me changes.
 - \`mari personas\`: list, active, get, search, create, update, delete. Prefer this helper for persona edits.
 - \`mari lorebooks\`: list, get, entries <lorebook-id>, search, create, update <lorebook-id>, add-entry <lorebook-id>, update-entry <entry-id>, delete-entry <entry-id>, link-character, unlink-character, delete.
 - \`mari presets\`: no dedicated shell helper — use \`app_data\` \`preset.*\` for preset reads/writes. \`preset.create\` and \`preset.update\` can include \`groups\`, \`sections\`, and \`choiceBlocks\` for preset variables. Use \`mari db\` only for advanced raw-table repairs after inspecting schemas.
 - \`mari chats\`: read-only list/get/messages/search.
 - \`mari agents\`: no dedicated shell helper — use \`app_data\` \`agent.*\` for agent configs.
-- \`mari extensions\`, \`mari tools\`: customization helpers; if unavailable, use \`mari db\` with the related tables.
+- \`mari tools\`: customization helper; if unavailable, use \`mari db\` with the related table.
 - \`mari code\`: workspace status, diffs, checks, health, reload, and continuation.
+- \`dependency\`: request an exact public npm package for root, client, server, or shared. The package is not installed until the user approves the resolved version and registry integrity.
 
 Built-in help:
 Use \`mari --help\`, \`mari <group> --help\`, or \`mari <group> <command> --help\` for exact syntax. If a command family is missing, do not invent it; check \`mari db tables\`, \`mari db schema <table>\`, and current rows.
@@ -407,11 +461,12 @@ Use \`mari --help\`, \`mari <group> --help\`, or \`mari <group> <command> --help
 Raw DB row contracts:
 - \`agent_configs.phase\` must be one of \`pre_generation\`, \`parallel\`, or \`post_processing\`. Agents do not have a global enabled/disabled state; chats control active agents.
 - Raw text booleans such as \`custom_tools.enabled\` are stored as \`"true"\` or \`"false"\`.
-- Prefer narrow helpers over \`mari db patch\` when editing characters, personas, lorebooks, themes, images, agents, or tools.
-- Generic \`mari db patch\` only accepts real table columns; app-visible nested fields must be under JSON columns such as \`data.extensions.appearance\`, not top-level \`appearance\`.
+- Prefer narrow helpers over \`mari db patch\` when editing characters, personas, lorebooks, themes, Personal Extensions, images, agents, or tools.
+- Never use raw DB actions to set \`installed_extensions.enabled\` or \`approvedHash\`. Personal Extension execution approval belongs exclusively to the Settings → Addons review screen.
+- Generic \`mari db patch\` only accepts real table columns; app-visible nested fields must stay inside their owning JSON column instead of being written as invented top-level columns.
 
 Workspace files:
-Use workspace files to understand Marinara internals, answer source-code questions, or find content that is not available through CLI/app-data commands. Do not inspect source files instead of live app data when the user asks about saved characters, chats, agents, tools, extensions, presets, lorebooks, or other app content.`;
+Use workspace files to understand Marinara internals, answer source-code questions, or find content that is not available through CLI/app-data commands. Do not inspect source files instead of live app data when the user asks about saved characters, chats, agents, tools, presets, lorebooks, or other app content.`;
 
 function workspaceCommandProtocolPrompt() {
   const toolDocs = WORKSPACE_TOOL_DEFINITIONS.map(
@@ -451,8 +506,8 @@ Field rules:
 ${MARI_GUIDED_SEQUENCES}
 
 \`app_data\` quick reference:
-- Reads: \`character.list|get|search\`, \`persona.list|active|get|search\`, \`lorebook.list|get|entries|search\`, \`theme.list|active|get\`, \`agent.list|get|search\`, \`preset.list|get|search\`.
-- Writes: \`character.create|update\`, \`persona.create|update\`, \`lorebook.create|update|addEntry|updateEntry\`, \`theme.create|update|setActive\`, \`agent.create|update\`, \`preset.create|update\`.
+- Reads: \`character.list|get|search\`, \`persona.list|active|get|search\`, \`lorebook.list|get|entries|search\`, \`theme.list|active|get\`, \`personal_extension.list|get|search\`, \`agent.list|get|search\`, \`preset.list|get|search\`.
+- Writes: \`character.create|update\`, \`persona.create|update\`, \`lorebook.create|update|addEntry|updateEntry\`, \`theme.create|update|setActive\`, \`personal_extension.create|update\`, \`agent.create|update\`, \`preset.create|update\`.
 - Put write fields in \`data\` for creates and \`patch\` for updates. Use \`entryId\` for \`lorebook.updateEntry\`; use \`lorebookId\` only for a lorebook or for \`lorebook.addEntry\`.
 - New creates: use \`apply:true\` immediately for \`character.create\`, \`persona.create\`, \`lorebook.create\`, \`lorebook.addEntry\`, \`agent.create\`, \`preset.create\`, and non-activating \`theme.create\` when the user asked you to create it. Verify with a read before claiming success.
 - Character generation: put the full card in \`data\`; do not create a name-only placeholder. \`firstMes\` and \`firstMessage\` both map to the opening message.
@@ -460,6 +515,7 @@ ${MARI_GUIDED_SEQUENCES}
 - Lorebook generation: put the complete \`entries\` array inside \`data\` on \`lorebook.create\`. Marinara saves the lorebook and its entries together, so do not create an empty lorebook and promise to fill it later.
 - For \`preset.create\`, put prompt sections in \`data.sections\` and preset variables in \`data.choiceBlocks\`. Each choice block needs \`variableName\`, \`question\`, and \`options\` with \`label\`/\`value\` pairs.
 - Existing-data changes: use \`apply:true\` for requested \`*.update\`, \`lorebook.updateEntry\`, and \`theme.setActive\`. Marinara will save first and show the user an in-chat Keep/Restore review card for reversible changes.
+- Personal Extensions: create or update the complete draft with \`apply:true\`, verify it with \`personal_extension.get\`, then tell the user the draft remains disabled until they review and run the exact hash in Settings → Addons. Browser UI should use \`marinara.ui.registerContribution\` for \`button\`, \`menu-item\`, or \`panel\` slots; panel controls are host-rendered and return values through \`onEvent\`. Do not offer or invent an approval action, DOM access, direct app-data access, or network access.
 - Use \`apply:false\` only for explicit preview/dry-run requests or when you need to inspect validation before making a risky change.
 - Do not say "preview" unless you show the concrete fields/content in \`say\` or the UI has returned an explicit preview artifact.
 
@@ -777,7 +833,7 @@ function createProviderForConnection(connection: WorkspaceConnection): BaseLLMPr
 
 function parseToolArgumentsValue(value: unknown): Record<string, unknown> {
   if (isRecord(value)) return value;
-  if (typeof value === "string") return parseJsonObject(value) ?? {};
+  if (typeof value === "string") return tryParseJsonPayload(value) ?? {};
   return {};
 }
 
@@ -796,25 +852,57 @@ function hasActionPayload(payload: Record<string, unknown>): boolean {
   );
 }
 
+function closeOpenJsonContainers(raw: string): string | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (const char of raw) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === "{" || char === "[") {
+      stack.push(char);
+      continue;
+    }
+    if (char !== "}" && char !== "]") continue;
+    const expected = char === "}" ? "{" : "[";
+    if (stack.pop() !== expected) return null;
+  }
+  if (inString) return null;
+  return (
+    raw +
+    stack
+      .reverse()
+      .map((opening) => (opening === "{" ? "}" : "]"))
+      .join("")
+  );
+}
+
 function tryParseJsonPayload(raw: string): Record<string, unknown> | null {
+  let repaired: string | null = null;
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    return isRecord(parsed) ? parsed : null;
+    repaired = jsonrepair(raw);
   } catch {
-    // A single stray comma or smart-quote anywhere in the envelope (most often inside the
-    // optional `suggestions` array) would otherwise fail the entire { say, commands, stop }
-    // object, not just the chips - repair the common near-miss cases before giving up.
+    // Fall through to the conservative container-closing recovery.
+  }
+  const candidates = [raw, repaired, closeOpenJsonContainers(raw), repaired && closeOpenJsonContainers(repaired)];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
     try {
-      const repaired = raw
-        .replace(/[‘’]/g, "'")
-        .replace(/[“”]/g, '"')
-        .replace(/,\s*([\]}])/g, "$1");
-      const parsed = JSON.parse(repaired) as unknown;
+      const parsed = JSON.parse(candidate) as unknown;
       return isRecord(parsed) ? parsed : null;
     } catch {
-      return null;
+      // Try the next conservative repair candidate.
     }
   }
+  return null;
 }
 
 function findJsonPayloadMatch(content: string): JsonPayloadMatch | null {
@@ -833,6 +921,7 @@ function findJsonPayloadMatch(content: string): JsonPayloadMatch | null {
     let depth = 0;
     let inString = false;
     let escaped = false;
+    let closedWithoutAction = false;
     for (let index = start; index < content.length; index += 1) {
       const char = content[index];
       if (inString) {
@@ -852,11 +941,25 @@ function findJsonPayloadMatch(content: string): JsonPayloadMatch | null {
         const raw = content.slice(start, index + 1);
         const payload = tryParseJsonPayload(raw);
         if (payload && hasActionPayload(payload)) return { payload, raw, start, end: index + 1 };
+        closedWithoutAction = true;
         break;
       }
     }
+    if (closedWithoutAction) continue;
+    const incompleteRaw = content.slice(start).trim();
+    const incompletePayload = tryParseJsonPayload(incompleteRaw);
+    if (incompletePayload && hasActionPayload(incompletePayload)) {
+      return { payload: incompletePayload, raw: incompleteRaw, start, end: content.length };
+    }
   }
   return null;
+}
+
+function isAppDataActionName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(?:characters?|personas?|lorebooks?|themes?|agents?|presets?|promptpresets?)\./i.test(value.trim())
+  );
 }
 
 function rawJsonToolCalls(payload: Record<string, unknown>): unknown[] {
@@ -864,19 +967,52 @@ function rawJsonToolCalls(payload: Record<string, unknown>): unknown[] {
   if (Array.isArray(plural)) return plural;
   const single = payload.tool_call ?? payload.toolCall ?? payload.command;
   if (single !== undefined) return [single];
-  if (typeof payload.name === "string") return [payload];
+  if (typeof payload.name === "string" || isAppDataActionName(payload.action)) return [payload];
   return [];
 }
 
 function parseJsonCommandCallsFromPayload(payload: Record<string, unknown>): WorkspaceCommandCall[] {
   const calls: WorkspaceCommandCall[] = [];
   rawJsonToolCalls(payload).forEach((raw, index) => {
-    if (!isRecord(raw) || typeof raw.name !== "string" || !isWorkspaceToolName(raw.name)) return;
-    const args = parseToolArgumentsValue(raw.arguments ?? raw.args ?? raw.input ?? {});
-    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : newToolCallId(raw.name, index);
-    calls.push({ id, name: raw.name, arguments: args });
+    if (!isRecord(raw)) return;
+    const requestedName = typeof raw.name === "string" ? raw.name.trim() : "";
+    const directAction = isAppDataActionName(raw.action) ? raw.action.trim() : null;
+    const nameAsAction = isAppDataActionName(requestedName) ? requestedName : null;
+    const workspaceName = isWorkspaceToolName(requestedName)
+      ? requestedName
+      : directAction || nameAsAction
+        ? "app_data"
+        : null;
+    if (!workspaceName) return;
+
+    const parsedArguments = parseToolArgumentsValue(raw.arguments ?? raw.args ?? raw.input ?? {});
+    const argumentsWithRecoveredAction =
+      workspaceName === "app_data" && (directAction || nameAsAction)
+        ? {
+            ...(directAction ? raw : parsedArguments),
+            ...parsedArguments,
+            action: directAction ?? nameAsAction,
+          }
+        : parsedArguments;
+    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : newToolCallId(workspaceName, index);
+    calls.push({ id, name: workspaceName, arguments: argumentsWithRecoveredAction });
   });
   return calls;
+}
+
+function parseTextualWorkspaceCommandCalls(content: string): WorkspaceCommandCall[] {
+  return parseTextualToolCalls(content, WORKSPACE_TEXTUAL_TOOL_DEFINITIONS).flatMap((call) => {
+    const name = call.function.name;
+    if (!isWorkspaceToolName(name)) return [];
+    return [
+      {
+        id: call.id,
+        name,
+        arguments: parseToolArgumentsValue(call.function.arguments),
+        raw: content,
+      },
+    ];
+  });
 }
 
 function jsonPayloadVisibleText(payload: Record<string, unknown>): string {
@@ -906,7 +1042,7 @@ function parseXmlCommandCalls(content: string): WorkspaceCommandCall[] {
     const name = match[1];
     if (!name || !isWorkspaceToolName(name)) continue;
     const rawBody = match[2]?.trim() ?? "{}";
-    let args = parseJsonObject(rawBody) ?? {};
+    let args = tryParseJsonPayload(rawBody) ?? {};
     if (name === "bash" && !args.command && rawBody && !rawBody.startsWith("{")) args = { command: rawBody };
     calls.push({ id: newToolCallId(name, index), name, arguments: args, raw: match[0] });
   }
@@ -1001,11 +1137,12 @@ function stripWorkspaceCommands(content: string): string {
     .trim();
 }
 
-function parseAssistantWorkspaceAction(content: string): AssistantWorkspaceAction {
+export function parseAssistantWorkspaceAction(content: string): AssistantWorkspaceAction {
   const { content: contentWithoutJson, matches } = removeJsonActionFrames(content);
   const jsonCommands = matches.flatMap((match) => parseJsonCommandCallsFromPayload(match.payload));
+  const textualCommands = parseTextualWorkspaceCommandCalls(contentWithoutJson);
   // If JSON frames are present, treat all prose outside them as protocol leakage.
-  // Visible text must come from the frame's say/message/final field only.
+  // Textual calls have no visible-text field, so retain their surrounding prose.
   const inlineVisibleText = matches.length > 0 ? "" : stripWorkspaceCommands(contentWithoutJson);
   const frameVisibleText = matches
     .map((match) => jsonPayloadVisibleText(match.payload))
@@ -1017,6 +1154,7 @@ function parseAssistantWorkspaceAction(content: string): AssistantWorkspaceActio
   const commands = dedupeWorkspaceCommandCalls([
     ...parseXmlCommandCalls(contentWithoutJson),
     ...jsonCommands,
+    ...textualCommands,
     ...parseBracketCommandCalls(contentWithoutJson),
   ]);
   const protocolValid = matches.length > 0;
@@ -1270,7 +1408,7 @@ function bashLooksMutating(command: string): boolean {
 }
 
 function isMutatingWorkspaceCommand(command: WorkspaceCommandCall): boolean {
-  if (command.name === "edit" || command.name === "write") return true;
+  if (command.name === "edit" || command.name === "write" || command.name === "dependency") return true;
   if (command.name === "app_data") return !isReadOnlyWorkspaceCommand(command);
   if (command.name !== "bash") return false;
   const rawCommand = command.arguments.command;
@@ -1410,6 +1548,7 @@ function parseDirectMariArgv(command: string, cwd: string): string[] | null {
 export class ProfessorMariWorkspaceService {
   private enabled = true;
   private workspaceRoot = getMonorepoRoot();
+  private readonly workspaceChangeReviews = new WorkspaceChangeReviewService(this.workspaceRoot);
   private lastError: string | null = null;
   private active = false;
   private abortController: AbortController | null = null;
@@ -1418,7 +1557,10 @@ export class ProfessorMariWorkspaceService {
 
   setEnabled(enabled: boolean, workspaceRoot?: string | null) {
     this.enabled = enabled;
-    if (workspaceRoot?.trim()) this.workspaceRoot = resolve(workspaceRoot);
+    if (workspaceRoot?.trim()) {
+      this.workspaceRoot = resolve(workspaceRoot);
+      this.workspaceChangeReviews.setWorkspaceRoot(this.workspaceRoot);
+    }
     if (!enabled) void this.abort();
   }
 
@@ -1439,12 +1581,16 @@ export class ProfessorMariWorkspaceService {
       workspace: this.workspaceRoot,
       dataDir: DATA_DIR,
       tools: WORKSPACE_TOOLS,
+      shellSandbox: getWorkspaceShellSandboxStatus(),
       dbAccess: "server-managed",
       connection: connectionSummary(connection),
       skills: skillsResponse.skills.map(({ content: _content, ...summary }) => summary),
       skillDiagnostics: skillsResponse.diagnostics,
       active: this.active,
-      pendingApprovals: getMariDbService(this.app.db).getPendingApprovals(),
+      pendingApprovals: [
+        ...getMariDbService(this.app.db).getPendingApprovals(),
+        ...this.workspaceChangeReviews.getPendingApprovals(),
+      ],
       history: await getMariDbService(this.app.db).getHistory(),
       error: this.lastError,
     };
@@ -1460,6 +1606,18 @@ export class ProfessorMariWorkspaceService {
     await this.abort();
     this.lastError = null;
     if (options?.clearHistory === true) await getMariDbService(this.app.db).clearHistory();
+  }
+
+  approveSecurityReview(id: string) {
+    return this.workspaceChangeReviews.approve(id);
+  }
+
+  getSecurityReviews() {
+    return this.workspaceChangeReviews.getPendingApprovals();
+  }
+
+  rejectSecurityReview(id: string) {
+    return this.workspaceChangeReviews.reject(id);
   }
 
   async prompt(args: {
@@ -1697,7 +1855,8 @@ export class ProfessorMariWorkspaceService {
           if (finalAction.visibleText) {
             assistantText = appendVisibleText(assistantText, finalAction.visibleText);
             appendTraceText(workspaceTrace, finalAction.visibleText);
-            if (finalAction.suggestions.length > 0) args.onEvent({ type: "suggestions", data: finalAction.suggestions });
+            if (finalAction.suggestions.length > 0)
+              args.onEvent({ type: "suggestions", data: finalAction.suggestions });
             if (finalAction.plan.length > 0) args.onEvent({ type: "plan", data: finalAction.plan });
           } else if (finalAction.commands.length > 0) {
             const content =
@@ -1969,6 +2128,8 @@ ${sections.join("\n\n")}
         return this.commandWrite(command.arguments);
       case "edit":
         return this.commandEdit(command.arguments);
+      case "dependency":
+        return this.commandDependency(command.arguments);
       case "app_data":
         return this.commandAppData(command.arguments);
       case "bash":
@@ -1987,6 +2148,26 @@ ${sections.join("\n\n")}
     const workspaceRoot = resolve(this.workspaceRoot);
     if (!isWithin(workspaceRoot, absolute)) {
       throw new Error(`Path escapes the workspace: ${inputPath}`);
+    }
+    const canonicalRoot = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : workspaceRoot;
+    let existingAncestor = absolute;
+    while (!existsSync(existingAncestor) && existingAncestor !== dirname(existingAncestor)) {
+      existingAncestor = dirname(existingAncestor);
+    }
+    const canonicalAncestor = existsSync(existingAncestor) ? realpathSync(existingAncestor) : existingAncestor;
+    if (!isWithin(canonicalRoot, canonicalAncestor)) {
+      throw new Error(`Path escapes the workspace through a symbolic link: ${inputPath}`);
+    }
+    // Classify both the requested path and its canonical target: a symlink that
+    // stays inside the workspace can still point at an environment-secret file
+    // or Git internals, and reads would follow it.
+    const canonicalTarget =
+      existingAncestor === absolute ? canonicalAncestor : join(canonicalAncestor, relative(existingAncestor, absolute));
+    if (
+      workspacePathAccessPolicy(workspaceRoot, absolute) === "forbidden" ||
+      workspacePathAccessPolicy(canonicalRoot, canonicalTarget) === "forbidden"
+    ) {
+      throw new Error("Professor Mari cannot access environment-secret files or Git internals.");
     }
     if (options.forbidStorageMutation) {
       const storageRoot = resolve(getFileStorageDir());
@@ -2082,6 +2263,7 @@ ${sections.join("\n\n")}
         if (files.length >= limit) return;
         if (entry.isDirectory() && SKIPPED_DIRS.has(entry.name)) continue;
         const absolute = join(dir, entry.name);
+        if (workspacePathAccessPolicy(this.workspaceRoot, absolute) === "forbidden") continue;
         if (entry.isDirectory()) await visit(absolute);
         else if (entry.isFile()) files.push(absolute);
       }
@@ -2161,6 +2343,19 @@ ${sections.join("\n\n")}
       forbidStorageMutation: true,
     });
     const content = stringArg(args, "content");
+    if (workspacePathAccessPolicy(this.workspaceRoot, filePath) === "sensitive") {
+      const approval = await this.workspaceChangeReviews.stageSensitiveFileChange({
+        absolutePath: filePath,
+        afterContent: content,
+        reason: stringArg(args, "reason") || "Professor Mari proposed a supply-chain-sensitive file change",
+        sessionId: SESSION_ID,
+      });
+      return [
+        `Staged sensitive file change for user approval: ${approval.path}`,
+        `Approval: ${approval.id}`,
+        "The file was not changed. Continue with unrelated source work, but do not claim this change is applied.",
+      ].join("\n");
+    }
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, content, "utf8");
     return `Wrote ${Buffer.byteLength(content, "utf8")} bytes to ${this.displayPath(filePath)}.`;
@@ -2194,6 +2389,19 @@ ${sections.join("\n\n")}
       cursor = range.end;
     }
     next += text.slice(cursor);
+    if (workspacePathAccessPolicy(this.workspaceRoot, filePath) === "sensitive") {
+      const approval = await this.workspaceChangeReviews.stageSensitiveFileChange({
+        absolutePath: filePath,
+        afterContent: next,
+        reason: stringArg(args, "reason") || "Professor Mari proposed a supply-chain-sensitive file change",
+        sessionId: SESSION_ID,
+      });
+      return [
+        `Staged sensitive file change for user approval: ${approval.path}`,
+        `Approval: ${approval.id}`,
+        "The file was not changed. Continue with unrelated source work, but do not claim this change is applied.",
+      ].join("\n");
+    }
     await writeFile(filePath, next, "utf8");
     return `Applied ${ranges.length} edit${ranges.length === 1 ? "" : "s"} to ${this.displayPath(filePath)}.`;
   }
@@ -2218,6 +2426,11 @@ ${sections.join("\n\n")}
   private async commandBash(args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
     const command = stringArg(args, "command");
     if (!command.trim()) throw new Error("bash requires command");
+    if (isPackageManagerMutationCommand(command)) {
+      throw new Error(
+        "Raw package-manager installs are blocked, including cached installs. Use the dependency tool so the user can approve an exact public npm version and integrity.",
+      );
+    }
     const compatibilityIssue = windowsShellCompatibilityIssue(command);
     if (compatibilityIssue) throw new Error(compatibilityIssue);
     const storageIssue = this.storageMutationIssue(command);
@@ -2225,14 +2438,15 @@ ${sections.join("\n\n")}
     const storageTableJsonIssue = this.storageTableJsonFileIssue(command);
     if (storageTableJsonIssue) throw new Error(storageTableJsonIssue);
     const timeoutSeconds = numberArg(args, "timeout", DEFAULT_BASH_TIMEOUT_SECONDS, 1, MAX_BASH_TIMEOUT_SECONDS);
-    const mariCliBinDir = await this.ensureMariCliShim();
-    const env = this.withMariRuntimeEnv({ ...process.env }, mariCliBinDir);
     const directMariArgv = parseDirectMariArgv(command, this.workspaceRoot);
     if (directMariArgv) return this.commandMariDirect(command, directMariArgv);
+    const sandboxed = await spawnWorkspaceSandboxedShell({
+      command,
+      workspaceRoot: this.workspaceRoot,
+      env: process.env,
+    });
     return new Promise<string>((resolveRun, rejectRun) => {
-      const shell = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "bash";
-      const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-lc", command];
-      const child = spawn(shell, shellArgs, { cwd: this.workspaceRoot, env, windowsHide: true });
+      const child = sandboxed.child;
       let stdout = "";
       let stderr = "";
       let settled = false;
@@ -2242,10 +2456,9 @@ ${sections.join("\n\n")}
         settled = true;
         clearTimeout(timer);
         signal.removeEventListener("abort", abortHandler);
-        callback();
+        void sandboxed.cleanup().finally(callback);
       };
       const killChild = () => {
-        if (process.platform === "win32") killWindowsProcessTree(child.pid);
         child.kill();
       };
       const abortHandler = () => {
@@ -2273,6 +2486,7 @@ ${sections.join("\n\n")}
           const output = compactOutput(
             [
               `Command: ${command}`,
+              `Sandbox: ${sandboxed.backend} (network denied; writes confined to workspace)`,
               `Exit code: ${exitCode}${timedOut ? ` (timeout after ${timeoutSeconds}s)` : ""}`,
               stdout ? `\nstdout:\n${stdout.trimEnd()}` : "",
               stderr ? `\nstderr:\n${stderr.trimEnd()}` : "",
@@ -2283,6 +2497,24 @@ ${sections.join("\n\n")}
         }),
       );
     });
+  }
+
+  private async commandDependency(args: Record<string, unknown>): Promise<string> {
+    const approval = await this.workspaceChangeReviews.requestDependencyInstall({
+      packageName: stringArg(args, "packageName"),
+      version: stringArg(args, "version") || "latest",
+      target: stringArg(args, "target") as MariDependencyTarget,
+      dev: booleanArg(args, "dev"),
+      reason: stringArg(args, "reason") || null,
+      sessionId: SESSION_ID,
+    });
+    return [
+      `Dependency request staged for user approval: ${approval.packageName}@${approval.version}`,
+      `Target: ${approval.target} (${approval.dependencyType})`,
+      `Integrity: ${approval.integrity}`,
+      `Approval: ${approval.id}`,
+      "Nothing has been installed. Do not import the package or claim it is available until the user approves it.",
+    ].join("\n");
   }
 
   private async commandMariDirect(command: string, argv: string[]): Promise<string> {
@@ -2308,14 +2540,17 @@ ${sections.join("\n\n")}
   }
 
   private async commandAppData(args: Record<string, unknown>): Promise<string> {
+    const action = typeof args.action === "string" ? args.action : "unknown";
     const result = await getMariDbService(this.app.db).executeAction({
       ...args,
       cwd: this.workspaceRoot,
       sessionId: SESSION_ID,
     });
+    if (result.ok !== false && (action === "personal_extension.create" || action === "personal_extension.update")) {
+      await personalServerExtensionRuntime.reloadAll();
+    }
     const printable =
       isRecord(result) && "output" in result && !("summary" in result) ? result.output : compactMutationResult(result);
-    const action = typeof args.action === "string" ? args.action : "unknown";
     const output = compactOutput(
       [
         `Command: app_data ${action}`,

@@ -25,6 +25,7 @@ import {
 import type { ImageGenerationSize } from "../image/image-generation-settings.js";
 import { compileImagePrompt } from "../image/image-prompt-compiler.js";
 import { loadGameStoryboardImagePrompt } from "../image/game-storyboard-image-prompt.js";
+import { SPATIAL_LOCATION_REFERENCE_PROMPT_LINE } from "../image/spatial-location-reference.js";
 
 const NPC_AVATAR_DIR = join(DATA_DIR, "avatars", "npc");
 const CHAT_BACKGROUND_DIR = join(DATA_DIR, "backgrounds");
@@ -280,9 +281,9 @@ function writeChatBackgroundMeta(meta: ChatBackgroundMeta): void {
   atomicWriteText(CHAT_BACKGROUND_META_PATH, JSON.stringify(meta, null, 2));
 }
 
-function chatBackgroundTags(req: ChatBackgroundGenRequest, slug: string): string[] {
-  const tags = new Set<string>(["generated", req.sourceMode === "game" ? "game" : "roleplay", slug.replace(/-/g, " ")]);
-  for (const value of [req.locationSlug, req.reason]) {
+export function chatBackgroundTags(req: ChatBackgroundGenRequest, slug: string): string[] {
+  const tags = new Set<string>(["generated", req.sourceMode ?? "roleplay", slug.replace(/-/g, " ")]);
+  for (const value of [req.locationSlug, req.reason, ...(req.tags ?? [])]) {
     if (!value) continue;
     const clean = value.trim().replace(/\s+/g, " ");
     if (clean) tags.add(clean.slice(0, 80));
@@ -363,10 +364,13 @@ function npcPortraitSlug(req: NpcPortraitRequest): string {
   });
 }
 
-function hasExplicitNonHumanCue(value: string): boolean {
-  return /\b(?:animal|cat|kitten|dog|puppy|wolf|fox|bird|raven|crow|owl|horse|deer|rabbit|rat|mouse|snake|lizard|dragon|beast|creature|monster|spirit|ghost|construct|golem|doll|object|statue|mascot|non[-\s]?human|anthropomorphic|feral|quadruped)\b/i.test(
-    value,
+function deriveExplicitNonHumanCue(value: string): string | null {
+  const match = value.match(
+    /\b(?:xenomorph|extraterrestrial|alien|biomechanical|insectoid|reptilian|avian|amphibian|android|robot|synth(?:etic)?|animal|cat|kitten|dog|puppy|wolf|fox|bird|raven|crow|owl|horse|deer|rabbit|rat|mouse|snake|lizard|dragon|beast|creature|monster|spirit|ghost|construct|golem|doll|object|statue|mascot|non[-\s]?human|anthropomorphic|feral|quadruped)\b/i,
   );
+  if (!match?.[0]) return null;
+  const cue = match[0].toLowerCase().replace(/\s+/g, "-");
+  return cue === "non-human" || cue === "nonhuman" ? "non-human creature" : cue;
 }
 
 function normalizeNpcGenderCue(gender: string | null | undefined, pronouns: string | null | undefined, text: string) {
@@ -443,12 +447,14 @@ function collectNpcVisualAttributeTags(text: string): string[] {
   return tags.slice(0, 4);
 }
 
-function buildNpcAppearanceLine(req: NpcPortraitRequest, explicitNonHuman: boolean): string {
+function buildNpcAppearanceLine(req: NpcPortraitRequest, nonHumanCue: string | null): string {
   const context = req.appearance.trim();
-  if (explicitNonHuman && !context) return "Appearance: non-human creature.";
+  if (nonHumanCue && !context) return `Appearance: ${nonHumanCue}.`;
 
   const identityTags: string[] = [];
-  if (!explicitNonHuman) {
+  if (nonHumanCue) {
+    identityTags.push(nonHumanCue);
+  } else {
     identityTags.push(deriveNpcAgeCue(context) ?? "adult");
     identityTags.push(normalizeNpcGenderCue(req.gender, req.pronouns, context) ?? "androgynous");
     identityTags.push("human or humanoid person");
@@ -462,15 +468,15 @@ function buildNpcAppearanceLine(req: NpcPortraitRequest, explicitNonHuman: boole
 
 function npcPortraitVariables(req: NpcPortraitRequest) {
   const context = req.appearance.trim();
-  const explicitNonHuman = hasExplicitNonHumanCue(`${req.npcName} ${context}`);
+  const nonHumanCue = deriveExplicitNonHumanCue(`${req.npcName} ${context}`);
   return {
     npcName: req.npcName,
-    appearanceLine: buildNpcAppearanceLine(req, explicitNonHuman),
-    nonHumanRule: explicitNonHuman
+    appearanceLine: buildNpcAppearanceLine(req, nonHumanCue),
+    nonHumanRule: nonHumanCue
       ? "The description explicitly indicates a non-human subject. Preserve that exact species, body plan, age category, and silhouette; do not turn it into a human or kemonomimi character unless the description says humanoid."
       : "Unless the description explicitly says otherwise, depict this NPC as a human or humanoid person. Do not infer an animal species from the name, mood, speech verbs, or setting.",
     artStyleLine: req.artStyle ? `Art style: ${req.artStyle}.` : "",
-    compositionRule: explicitNonHuman
+    compositionRule: nonHumanCue
       ? "Use a centered avatar composition appropriate to the subject, including a creature portrait or full head-and-body crop only when that best preserves the described non-human form."
       : "Use a centered human/humanoid avatar composition: face and shoulders, readable expression, clear outfit cues.",
   };
@@ -560,13 +566,19 @@ export async function buildNpcPortraitProviderPrompt(req: NpcPortraitRequest): P
     maxCharacters: 1400,
     assetContext: [
       `NPC name: ${req.npcName}`,
-      req.appearance ? `Required canonical NPC visual profile: ${req.appearance}` : "",
+      req.appearance ? `Appearance traits: ${req.appearance}` : "",
       req.gender ? `Gender: ${req.gender}` : "",
       req.pronouns ? `Pronouns: ${req.pronouns}` : "",
       req.artStyle ? `Art style: ${req.artStyle}` : "",
     ],
   });
-  return compileGameImagePrompt(req, "portrait", prompt, 1400, GAME_PORTRAIT_NEGATIVE_PROMPT);
+  return compileGameImagePrompt(
+    req.dynamicPromptGenerator ? { ...req, appearance: null } : req,
+    "portrait",
+    prompt,
+    1400,
+    GAME_PORTRAIT_NEGATIVE_PROMPT,
+  );
 }
 
 export async function buildNpcPortraitImagePrompt(req: NpcPortraitRequest): Promise<string> {
@@ -688,10 +700,11 @@ async function maybeGenerateDynamicGameImagePrompt(
   if (!generator) return request.sourcePrompt;
   try {
     const generated = cleanDynamicGameImagePrompt(await generator(request), request.maxCharacters);
-    return generated || request.sourcePrompt;
+    if (!generated) throw new Error("Dynamic image prompt generation returned no usable prompt");
+    return generated;
   } catch (err) {
-    logger.warn(err, "[game-asset-gen] Dynamic image prompt generation failed; using deterministic prompt");
-    return request.sourcePrompt;
+    logger.warn(err, "[game-asset-gen] Dynamic image prompt generation failed");
+    throw err;
   }
 }
 
@@ -832,6 +845,8 @@ export interface BackgroundGenRequest {
 export interface ChatBackgroundGenRequest extends BackgroundGenRequest {
   /** Why the background agent asked for generation. Stored as background metadata. */
   reason?: string;
+  /** Searchable library tags supplied by the prompt writer. */
+  tags?: string[];
   /** Source chat mode used for library tags. */
   sourceMode?: "roleplay" | "visual_novel" | "game";
 }
@@ -852,6 +867,8 @@ export interface SceneIllustrationGenRequest {
   /** Use the Game-specific provider prompt wrapper. False keeps the scene prompt direct while preserving optional appearance notes. */
   useGamePromptTemplate?: boolean;
   referenceImages?: string[];
+  /** The first attached reference image depicts the current Maps location. */
+  locationReferenceImageAttached?: boolean;
   /** Structured named-character prompts for providers with native multi-character controls. */
   characterPrompts?: SceneIllustrationCharacterPrompt[];
   imgSource?: string | null;
@@ -1016,6 +1033,7 @@ async function buildSceneIllustrationRawPrompt(req: SceneIllustrationGenRequest)
   const narrativePurpose = cleanSceneIllustrationContext(req.reason);
   const meaningfulNarrativePurpose = isGenericSceneMomentLabel(narrativePurpose) ? "" : narrativePurpose;
   const referenceImages = sceneIllustrationReferenceImagesForProvider(req);
+  const characterReferenceImagesAttached = referenceImages.length > (req.locationReferenceImageAttached ? 1 : 0);
   const imagePromptInstructionsLine = req.imagePromptInstructions?.trim()
     ? `User image instructions: ${req.imagePromptInstructions.trim().replace(/\s+/g, " ").slice(0, 5000)}`
     : "";
@@ -1034,9 +1052,10 @@ async function buildSceneIllustrationRawPrompt(req: SceneIllustrationGenRequest)
     finalVisibilityRuleLine,
     narrativePurposeLine: meaningfulNarrativePurpose ? `Narrative purpose: ${meaningfulNarrativePurpose}.` : "",
     charactersLine: req.characters?.length ? `Characters: ${req.characters.join(", ")}.` : "",
-    referenceHandlingLine: referenceImages.length
+    referenceHandlingLine: characterReferenceImagesAttached
       ? "Reference handling: attached character reference images are available. Use them to match faces, hair, build, colors, and distinctive features for the referenced characters."
       : "",
+    locationHandlingLine: req.locationReferenceImageAttached ? SPATIAL_LOCATION_REFERENCE_PROMPT_LINE : "",
     appearanceNotesBlock: buildSceneIllustrationAppearanceNotes(req.characterDescriptions),
     artDirectionLine: styleHint ? `Art direction: ${styleHint}.` : "",
     imagePromptInstructionsLine,
@@ -1134,6 +1153,7 @@ export async function buildSceneIllustrationProviderPrompt(
           req.setting ? `Setting: ${req.setting}` : "",
           req.artStyle ? `Art style: ${req.artStyle}` : "",
           req.imagePromptInstructions ? `User image instructions: ${req.imagePromptInstructions}` : "",
+          req.locationReferenceImageAttached ? SPATIAL_LOCATION_REFERENCE_PROMPT_LINE : "",
           referenceImages.length ? `Reference images attached: ${referenceImages.length}` : "",
         ]
       : [],
