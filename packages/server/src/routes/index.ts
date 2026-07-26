@@ -20,6 +20,7 @@ import { customEmojisRoutes } from "./custom-emojis.routes.js";
 import { customStickersRoutes } from "./custom-stickers.routes.js";
 import { encounterRoutes } from "./encounter.routes.js";
 import { sceneRoutes } from "./scene.routes.js";
+import { sceneConcludePreviewRoutes } from "./scene-conclude-preview.routes.js";
 import { fontsRoutes } from "./fonts.routes.js";
 import { galleryRoutes } from "./gallery.routes.js";
 import { globalGalleryRoutes } from "./global-gallery.routes.js";
@@ -79,6 +80,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(customStickersRoutes, { prefix: "/api/custom-stickers" });
   await app.register(encounterRoutes, { prefix: "/api/encounter" });
   await app.register(sceneRoutes, { prefix: "/api/scene" });
+  await app.register(sceneConcludePreviewRoutes, { prefix: "/api/scene/conclude" });
   await app.register(fontsRoutes, { prefix: "/api/fonts" });
   await app.register(galleryRoutes, { prefix: "/api/gallery" });
   await app.register(globalGalleryRoutes, { prefix: "/api/global-gallery" });

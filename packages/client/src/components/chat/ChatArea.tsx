@@ -115,6 +115,7 @@ import { HomeCreditsModal } from "./HomeCreditsModal";
 import { HomeProfessorMariChat } from "./HomeProfessorMariChat";
 import { HomeAchievements } from "./HomeAchievements";
 import { NewChatConnectionGate } from "./NewChatConnectionGate";
+import { EndSceneDialog } from "./EndSceneDialog";
 import { ChatCommonOverlays, preloadChatSettingsDrawer, type ChatSettingsInitialSection } from "./ChatCommonOverlays";
 import { CreatorNotesCssInjector, type CardCssMode, type PersonaCssRow } from "./CreatorNotesCssInjector";
 import type { ChatModeFilter } from "../../lib/card-css";
@@ -1070,7 +1071,11 @@ export function ChatArea() {
   }, [activePersonaFallback, chatMode, chatPersona]);
 
   const { startEncounter } = useEncounter();
-  const { concludeScene, abandonScene, forkScene, isForking } = useScene();
+  const { abandonScene, forkScene, isForking } = useScene();
+  // End Scene opens a preview/accept dialog (see EndSceneDialog) instead of
+  // firing /scene/conclude directly, so the summary can be vetted before it
+  // becomes a permanent memory. The dialog commits via /scene/conclude/commit.
+  const [endSceneDialogId, setEndSceneDialogId] = useState<string | null>(null);
   const encounterActive = useEncounterStore((s) => s.active || s.showConfigModal);
   const roleplaySpriteScale = useUIStore((s) => s.roleplaySpriteScale);
   const [localSpriteVisualSettings, setLocalSpriteVisualSettings] = useState<LocalSpriteVisualSettings>(() =>
@@ -3062,6 +3067,11 @@ export function ChatArea() {
             onClose={() => useChatStore.getState().setPendingNewChatMode(null)}
           />
         )}
+        <EndSceneDialog
+          open={!!endSceneDialogId}
+          sceneChatId={endSceneDialogId}
+          onClose={() => setEndSceneDialogId(null)}
+        />
       </>
     );
   }
@@ -3259,7 +3269,7 @@ export function ChatArea() {
             onBranch={isSceneChat ? undefined : handleBranch}
             onToggleSelectMessage={handleToggleSelectMessage}
             onSwitchChat={chat?.connectedChatId ? () => setActiveChatId(chat.connectedChatId!) : undefined}
-            onConcludeScene={chatMeta.sceneStatus === "active" ? () => concludeScene(activeChatId) : undefined}
+            onConcludeScene={chatMeta.sceneStatus === "active" ? () => setEndSceneDialogId(activeChatId) : undefined}
             onAbandonScene={chatMeta.sceneStatus === "active" ? () => abandonScene(activeChatId) : undefined}
             onOpenSettings={handleOpenSettingsPanel}
             onOpenGallery={handleOpenGalleryPanel}
@@ -3300,6 +3310,11 @@ export function ChatArea() {
             onClose={() => useChatStore.getState().setPendingNewChatMode(null)}
           />
         )}
+        <EndSceneDialog
+          open={!!endSceneDialogId}
+          sceneChatId={endSceneDialogId}
+          onClose={() => setEndSceneDialogId(null)}
+        />
       </>
     );
   }
@@ -3391,7 +3406,7 @@ export function ChatArea() {
           onRerunSingleTracker={handleRerunSingleTracker}
           onRetryFailedAgents={handleRetryAgents}
           onStartEncounter={() => startEncounter()}
-          onConcludeScene={() => concludeScene(activeChatId)}
+          onConcludeScene={() => setEndSceneDialogId(activeChatId)}
           onAbandonScene={() => abandonScene(activeChatId)}
           onForkScene={forkScene}
           isForkingScene={isForking || isStreaming}
