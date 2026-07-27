@@ -72,10 +72,22 @@ exit 1
 #   fix/sidecar-honour-explicit-maxtokens — kept as an upstream design proposal, not a fork rebuild
 #     └─ post-cut there is no upstream to propose to: land it on the trunk or retire it.
 #
-# Superseded/obsolete — deleted from origin, archive/* tags hold the commits:
+# Superseded/obsolete — deleted from origin, archive/* tags hold the commits.
+# All archive/* tags are now PUSHED to origin (2026-07-27); before that they were
+# local-only, so a lost clone meant a lost archive.
 #   fix/google-provider-no-candidates-crash — upstream shipped a strict superset
 #   fix/conversation-default-preset         — upstream fixed it server-side
 #   fix/agents-enabled-toggle               — upstream retired the global toggle
+#
+# Pre-rebuild branches, deleted from origin 2026-07-27. Each was replaced by the
+# rebuilt equivalent listed in BRANCHES above, and every replacement is fully
+# merged into test/general — verified before deletion, not assumed:
+#   feat/author-note-fragments                -> feat/author-notes-entries
+#   feat/prompt-debug-dumps                   -> feat/prompt-dump-diagnostics
+#   feat/scene-conclude-preview               -> feat/scene-conclude-preview-dialog
+#   feat/world-info-interactive               -> feat/world-info-overrides
+#   fix/character-memories-recency-cap        -> fix/character-memories-recency
+#   fix/scene-summary-respects-agent-defaults -> fix/scene-conclude-summary-connection
 #
 # Merged upstream long ago (kept for history):
 #   fix/lorebooks-ignored-without-preset — PR #225   |   fix/lorebook-scan-skips-empty-chats — PR #245

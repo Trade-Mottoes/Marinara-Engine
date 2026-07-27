@@ -555,6 +555,45 @@ upstream's attention is falling.
 
 ---
 
+## Branch and archive hygiene (2026-07-27)
+
+**All `archive/*` tags are now pushed to `origin`.** Previously they were local-only — a
+convention with no off-machine copy, which meant deleting a branch left its commits in exactly
+one place. Given the June 2026 migration lost the git hooks for precisely that reason, the tags
+now go up with the deletions. Push new ones with:
+
+```
+git push origin 'refs/tags/archive/*'
+```
+
+**Six pre-rebuild branches deleted from `origin`**, each archived first. The safety condition was
+checked rather than assumed: every replacement had to show zero commits outside `test/general`
+before its predecessor was touched.
+
+| Deleted | Archived as | Replaced by |
+|---|---|---|
+| `feat/author-note-fragments` | `archive/author-note-fragments` | `feat/author-notes-entries` |
+| `feat/prompt-debug-dumps` | `archive/prompt-debug-dumps` | `feat/prompt-dump-diagnostics` |
+| `feat/scene-conclude-preview` | `archive/scene-conclude-preview` | `feat/scene-conclude-preview-dialog` |
+| `feat/world-info-interactive` | `archive/world-info-interactive` | `feat/world-info-overrides` |
+| `fix/character-memories-recency-cap` | `archive/character-memories-recency-cap` | `fix/character-memories-recency` |
+| `fix/scene-summary-respects-agent-defaults` | `archive/scene-summary-respects-agent-defaults` | `fix/scene-conclude-summary-connection` |
+
+**`feat/author-notes-entries` is not on `origin` at all** — it only ever existed locally, so the
+Author's Notes entries feature has no remote branch backing it. It is safely in the trunk (and
+the trunk is pushed), but worth knowing the fork's own feature branches are not uniformly backed
+up.
+
+### Still on origin — decide later, not deleted
+
+| Branch | Unique commits | Assessment |
+|---|---|---|
+| `fix/sidecar-honour-explicit-maxtokens` | 1 | Deliberately parked. Post-cut there is no upstream to propose it to: land it or retire it. |
+| `refactor/logging` | 7 | **Content appears to be in the trunk already** — `server/src/lib/logger.ts` exists, `LOG_LEVEL` is documented, and `CLAUDE.md` codifies the Pino convention. Likely landed via other commits, so probably archivable — but verify before deleting, since 7 commits is more than the others. |
+| `refactor/summary-dialog` | 4 | Marked RETIRED 2026-05-17 in the handover (upstream PR #938 reshaped the same surface). Ready to archive + delete whenever. |
+| `chore/scene-conclude-logging` | 1 | Single logging commit, unexamined. |
+| The five remaining rebuilt feature branches | 0 each | All fully merged into `test/general`, so redundant as refs. Zero-risk to delete; kept for now as the only per-feature branch pointers. |
+
 ## Reversibility
 
 The cut is not a one-way door in the strict sense — `pd` stays as a remote, and
