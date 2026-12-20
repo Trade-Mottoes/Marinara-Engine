@@ -7,6 +7,12 @@ not followed.
 **Status (2026-12-20):** Phases 0–3 done (2026-07-26). Phase 4 (pruning) deferred, opportunistic.
 Trunk `test/general` pushed to origin 2026-12-20.
 
+> **Under re-evaluation since 2026-12-20.** The fork went unused for five months, the first real
+> triage found 11,915 new upstream commits, and only 1 of 16 security fixes tested still applies
+> cleanly. The assumption below that server-side harvesting "stays cheap" did not hold. John is
+> trialling upstream v2.5.3 with his real data before deciding. See "Direction" in
+> `claude/session-handover.md`.
+
 This is the operational plan. The reasoning behind the decision is in the "Why" section at the
 bottom — read that first if you're picking this up cold and wondering whether it's still the
 right call.

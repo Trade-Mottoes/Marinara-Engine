@@ -20,6 +20,59 @@ need it. Its durable lessons are kept below under "Learnings that still apply".
 Brain outer index: `~/me/brain/Projects/Marinara-Engine/README.md` (reflective, decision log).
 This file is the operational one. Write both when wrapping up a substantive session.
 
+## Direction: under re-evaluation (2026-12-20) — read before doing fork work
+
+The fork has not been used since the cut, and John is deciding whether to keep it or go back to
+running upstream releases. **Not decided yet.** Don't start fork maintenance (dependency updates,
+harvesting, pruning) without checking with him first.
+
+**Trial in progress:** his real chats, converted from the M4, run in upstream v2.5.3.
+
+| What | Where |
+|---|---|
+| Trial app + live trial data | `~/me/ai/marinara-engine-m4` (upstream checkout, detached at `v2.5.3`; data in `packages/server/data`) |
+| Pristine M4 data (SQLite, v1.5.4) | `~/me/ai/marinara-m4-data-pristine` — never point a server at this |
+| Halfway stage (JSON, storage v2) | `~/me/ai/marinara-m4-data-json-v2` — same storage version as the fork; fork opening a copy is untested |
+
+```bash
+cd ~/me/ai/marinara-engine-m4 && HOST=127.0.0.1 PORT=7870 pnpm start
+```
+
+Or `marinara-m4` in this repo's `.claude/launch.json`. First start after the upgrade took ~23s.
+
+**What the trial should answer:** does he miss Author's Notes entries, World Info pinning or the
+scene-conclude preview? Coverage in upstream, checked by searching `pd/staging` (not by using it):
+
+| Fork item | Upstream |
+|---|---|
+| World Info disable per chat | Native (`entryStateOverrides.enabled`) |
+| World Info pin | Missing. Quick-edit equivalent not checked |
+| Author's Notes entries | Missing |
+| Scene-conclude preview | Missing |
+| Prompt dump | No direct equivalent found |
+| Character memories past midnight | Bug still present (`conversation-memory-context.ts`) |
+| Gemini default thinking | Bug still present (only an explicit "none" disables it) |
+| Scene-conclude summary connection | Not confirmed |
+
+Upstream's Personal Extensions looked unable to host the prompt-side features (from skimming
+their docs: server extensions get no capabilities, browser ones are sandboxed).
+
+**Claude's recommendation, not yet accepted:** run upstream, retire the fork to a reference
+archive, and PR the two confirmed bugs. If he keeps the fork, first jobs are dependencies and
+re-baselining triage (both below).
+
+### Storage formats — one-way upgrades
+
+| Code | Reads |
+|---|---|
+| v1.5.7 – v2.2.1 | JSON, and imports SQLite (`marinara-engine.db`) once on first start |
+| v2.3.0 onwards, and this fork | JSON only. SQLite support removed in `d64c37e14a` |
+
+Storage version: fork and v2.2.1 = 2, v2.5.3 = 11, `pd/staging` = 13. Upgrades happen in place on
+startup and older code can't read the result, so always run against a copy. To convert SQLite:
+start `v2.2.1` on a copy, stop it, then start the current release. Opening the old `.db` also folds
+its write-ahead log into the main file, so the file changes though its contents don't.
+
 ## Where things stand
 
 **The fork is independent.** On 2026-07-26 the Trade-Mottoes fork stopped tracking
@@ -32,8 +85,14 @@ Extensions) is deferred and opportunistic.
 - **Version:** `1.0.0`, own line, unrelated to upstream's 2.x. The `v1.1.0`–`v1.6.1` tags in the
   repo are **upstream's old tags**, not ours.
 - **Boundary tag:** `fork-point/2026-07` (on origin). All upstream comparisons start here.
-- **Upstream:** `pd` remote, read-only reference. At v2.5.2 as of 2026-12; ~13,400 commits since
-  the fork point. Triage has **not been run since July** — expect a large first report.
+- **Upstream:** `pd` remote, read-only reference. Latest release v2.5.3. **Triage run 2026-12-20:**
+  11,915 non-merge commits since the fork point, 187 security-worded, 3,942 on the watchlist; took
+  15 minutes. Nothing taken or declined. Of 16 likely security fixes tested, only `a0a7566a7`
+  applies cleanly, so harvesting is now hand-porting. If the fork continues, re-baseline the
+  script ("reviewed through" tag) or every run re-lists all of it.
+- **Dependencies:** `pnpm audit --prod` on 2026-12-20: 166 advisories (2 critical, 58 high).
+  Not addressed. The server was bound to 127.0.0.1, which limits exposure, but
+  `.env.example` has `HOST=0.0.0.0`.
 - **`origin/main`:** still at v1.6.0 (`c247b2eb`, 2026-05-17). Open decision from Phase 1:
   make `main` follow the new line, or retire it.
 - **In-app updates disabled.** Updating = `git pull`.
@@ -61,7 +120,8 @@ Extensions) is deferred and opportunistic.
   before the trunk was force-pushed over it.
 - `serializeUpdateChannels()` still advertises stable/staging channels (cosmetic).
 - `CONTRIBUTING.md` still describes upstream's process; full rewrite pending.
-- **No data snapshots taken yet** — `~/marinara-snapshots/` absent as of 2026-12-20; the script works now.
+- **Data snapshots:** one so far, `marinara-20261220-012407-first-baseline` (the fork's dev data, which
+  is test chats only). The trial data has no snapshot beyond the two M4 stages above.
 
 ## Running it
 
@@ -73,8 +133,9 @@ pnpm install          # if deps changed
 pnpm dev              # server :7860 + Vite client :5173
 ```
 
-- `.claude/launch.json` has `marinara-dev` (this repo) and `upstream-testdrive`
-  (`~/me/dev/Marinara-upstream`, a detached upstream checkout on :7861 for comparing behaviour).
+- `.claude/launch.json` has `marinara-dev` (this repo), `marinara-m4` (the trial, :7870) and
+  `upstream-testdrive` (`~/me/dev/Marinara-upstream` on :7861, test data in `~/marinara-testdrive`).
+- **Another data folder:** set `DATA_DIR` (and optionally `FILE_STORAGE_DIR`) in `.env`, then restart.
 - **Port 5173 is often taken by the `gallery` project's Vite** — stop it or expect the client to
   move.
 - `pnpm start` runs `packages/server/dist` — the build there dates from 2026-07-17 (pre-cut).
