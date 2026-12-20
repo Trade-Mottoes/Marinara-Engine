@@ -61,7 +61,7 @@ Extensions) is deferred and opportunistic.
   before the trunk was force-pushed over it.
 - `serializeUpdateChannels()` still advertises stable/staging channels (cosmetic).
 - `CONTRIBUTING.md` still describes upstream's process; full rewrite pending.
-- **No data snapshots exist** — `~/marinara-snapshots/` was absent as of 2026-12-20.
+- **No data snapshots taken yet** — `~/marinara-snapshots/` absent as of 2026-12-20; the script works now.
 
 ## Running it
 
@@ -81,11 +81,14 @@ pnpm dev              # server :7860 + Vite client :5173
   Run `pnpm build` first or just use `pnpm dev`.
 - Prompt dumps: `MARINARA_DUMP_PROMPTS=1 LOG_LEVEL=debug pnpm dev:server`.
 - **Data:** `packages/server/data/storage/` (JSON tables + `manifest.json`; not SQLite any more).
-- **⚠️ `scripts/snapshot-data.sh` is out of date — don't trust it yet.** Its `INCLUDE_PATHS` still
-  list `marinara-engine.db` (+ `-wal`/`-shm`), which no longer exist, and omit `storage/`. A `snap`
-  would "succeed" while capturing **no chat data** — only media folders. Needs `storage/` added
-  (and the restore/WAL logic checked) before use. Until then, back up by copying
-  `packages/server/data/storage/` by hand.
+- **Snapshot before risky work:** `./scripts/snapshot-data.sh snap [label]` → `~/marinara-snapshots/`
+  (`list`, `restore <name>`, `restore-latest`, `prune [keep-N]`). Stop the server before `restore` —
+  it holds tables in memory and will overwrite them; the script checks port 7860 and asks.
+  Fixed 2026-12-20: until then it backed up the long-gone `marinara-engine.db` and silently
+  captured **no chat data**. Its include list now mirrors the app's own `BACKUP_DIRS`
+  (`routes/backup.routes.ts`) — keep them in step. `snap` refuses if `storage/tables` is missing,
+  copy errors are no longer swallowed, and `restore` refuses old-format snapshots. Verified
+  against scratch copies, never the live data dir (it honours `DATA_DIR`, like the server).
 
 ## Resuming — first commands
 

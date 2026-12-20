@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 # Snapshot + restore Marinara-Engine chat state.
 #
-# Snapshots only the files that hold real state (SQLite DB, encryption key,
-# user-uploaded media). Skips the ~9.5GB of reproducible junk: sidecar-runtime,
-# downloaded models, fonts, knowledge-sources.
+# Snapshots the files that hold real state: the JSON table store (storage/),
+# the encryption key, and user media. The list mirrors the app's own full-backup
+# set (BACKUP_DIRS in packages/server/src/routes/backup.routes.ts) — keep them in
+# step. Skips reproducible bulk: sidecar-runtime, downloaded models,
+# capability-packages, backups/.
+#
+# History: until 2026-12-20 this backed up marinara-engine.db. Upstream moved to
+# JSON-table storage before the fork cut, so the script kept "succeeding" while
+# capturing no chat data at all. snap now refuses to run if storage/ is missing.
+#
+# Data dir: honours DATA_DIR (same variable the server uses), else
+# packages/server/data.
 #
 # Snapshots live OUTSIDE the project. Default: ~/marinara-snapshots/
 # Override via: MARINARA_SNAPSHOT_DIR=/some/other/path ./scripts/snapshot-data.sh snap
@@ -20,21 +29,34 @@ set -euo pipefail
 
 # ── Configuration ────────────────────────────────────────────────────────
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DATA_DIR="$REPO_ROOT/packages/server/data"
+DATA_DIR="${DATA_DIR:-$REPO_ROOT/packages/server/data}"
+SERVER_PORT="${PORT:-7860}"
 SNAPSHOT_DIR="${MARINARA_SNAPSHOT_DIR:-$HOME/marinara-snapshots}"
 
 # What to include (relative to DATA_DIR). Everything NOT in this list is skipped.
+# Directories carry a trailing slash. storage/ is mandatory (see REQUIRED_PATH).
 INCLUDE_PATHS=(
-  "marinara-engine.db"
-  "marinara-engine.db-wal"
-  "marinara-engine.db-shm"
+  "storage/"
   ".encryption-key"
   "avatars/"
+  "sprites/"
   "backgrounds/"
   "gallery/"
-  "sprites/"
+  "game-scene-videos/"
+  "conversation-call-character-videos/"
+  "fonts/"
+  "knowledge-sources/"
   "game-assets/"
+  "custom-emojis/"
+  "custom-stickers/"
+  "notification-sounds/"
+  "lorebooks/images/"
+  "agents/images/"
+  "connections/images/"
 )
+
+# The chat/character/lorebook tables. A snapshot without this is worthless.
+REQUIRED_PATH="storage/tables"
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 die()  { echo "❌ $*" >&2; exit 1; }
@@ -43,6 +65,11 @@ ok()   { echo "✅ $*"; }
 
 ensure_data_dir() {
   [[ -d "$DATA_DIR" ]] || die "Data dir not found: $DATA_DIR"
+  [[ -d "$DATA_DIR/$REQUIRED_PATH" ]] || die "No $REQUIRED_PATH in $DATA_DIR — storage layout changed? Refusing to take a snapshot without the chat data."
+}
+
+server_running() {
+  lsof -nP -iTCP:"$SERVER_PORT" -sTCP:LISTEN >/dev/null 2>&1
 }
 
 ensure_snapshot_root() {
@@ -64,22 +91,33 @@ cmd_snap() {
   [[ -n "$label" ]] && name+="-${label//[^a-zA-Z0-9-]/-}"
   local dest="$SNAPSHOT_DIR/$name"
 
+  info "Data dir:        $DATA_DIR"
   info "Snapshotting to: $dest"
+  if server_running; then
+    echo "⚠️  Server is listening on :$SERVER_PORT — snapshot may catch a table mid-save. Stop it for a clean snapshot."
+  fi
   mkdir -p "$dest"
 
   local copied=0
   for path in "${INCLUDE_PATHS[@]}"; do
     local src="$DATA_DIR/$path"
     if [[ -e "$src" ]]; then
-      # rsync -a preserves timestamps/perms; --relative keeps directory structure
-      rsync -a "$src" "$dest/$path" 2>/dev/null || true
+      # Nested paths (lorebooks/images/) need their parent; rsync only creates the leaf.
+      mkdir -p "$(dirname "$dest/${path%/}")"
+      # rsync -a preserves timestamps/perms. Errors are NOT swallowed: a silent
+      # partial snapshot is how this script went wrong before.
+      rsync -a "$src" "$dest/$path" || die "Copy failed for $path — snapshot at $dest is incomplete."
       copied=$((copied + 1))
     fi
   done
 
+  [[ -d "$dest/$REQUIRED_PATH" ]] || die "Snapshot is missing $REQUIRED_PATH: $dest"
+  local tables
+  tables=$(find "$dest/$REQUIRED_PATH" -name '*.json' ! -name '*.bak' | wc -l | tr -d ' ')
+
   local size
   size=$(du -sh "$dest" | cut -f1)
-  ok "Snapshot created ($copied entries, $size): $name"
+  ok "Snapshot created ($copied entries, $tables tables, $size): $name"
 }
 
 cmd_list() {
@@ -107,11 +145,13 @@ cmd_restore() {
 
   ensure_data_dir
 
-  # Warn if server appears to be running (WAL being actively written)
-  local wal="$DATA_DIR/marinara-engine.db-wal"
-  if [[ -f "$wal" ]] && lsof "$wal" >/dev/null 2>&1; then
-    echo "⚠️  The server appears to be running (db-wal is locked)."
-    echo "   Restore can produce an inconsistent state. Stop the server first."
+  [[ -d "$src/$REQUIRED_PATH" ]] || die "Snapshot has no $REQUIRED_PATH — likely a pre-2026-12-20 snapshot with no chat data. Refusing to restore it."
+
+  # The server holds tables in memory and rewrites them on save, so restoring
+  # under a running server gets overwritten (or worse, half-overwritten).
+  if server_running; then
+    echo "⚠️  The server is listening on :$SERVER_PORT."
+    echo "   It will overwrite restored tables from memory. Stop the server first."
     read -r -p "   Continue anyway? (y/N) " answer
     [[ "$answer" == "y" || "$answer" == "Y" ]] || die "Aborted."
   fi
@@ -135,7 +175,8 @@ cmd_restore() {
       if [[ -d "$source" ]]; then
         rm -rf "$target"
       fi
-      rsync -a --delete "$source" "$target" 2>/dev/null || true
+      mkdir -p "$(dirname "${target%/}")"
+      rsync -a --delete "$source" "$target" || die "Restore failed at $path — data dir may be partially restored; the prerestore snapshot holds the prior state."
     fi
   done
   ok "Restored: $name"
@@ -172,7 +213,7 @@ cmd_prune() {
 }
 
 cmd_help() {
-  sed -n '2,/^$/p' "$0" | sed 's/^# \?//'
+  sed -n '2,/^$/p' "$0" | sed -E 's/^# ?//'
 }
 
 # ── Dispatch ─────────────────────────────────────────────────────────────
