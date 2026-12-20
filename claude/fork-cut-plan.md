@@ -4,7 +4,8 @@
 `pd/staging` and becomes an independent line. Upstream is watched and selectively harvested,
 not followed.
 
-**Status:** Phase 0 in progress. Phases 1–4 not started.
+**Status (2026-12-20):** Phases 0–3 done (2026-07-26). Phase 4 (pruning) deferred, opportunistic.
+Trunk `test/general` pushed to origin 2026-12-20.
 
 This is the operational plan. The reasoning behind the decision is in the "Why" section at the
 bottom — read that first if you're picking this up cold and wondering whether it's still the
@@ -580,9 +581,16 @@ before its predecessor was touched.
 | `fix/scene-summary-respects-agent-defaults` | `archive/scene-summary-respects-agent-defaults` | `fix/scene-conclude-summary-connection` |
 
 **`feat/author-notes-entries` is not on `origin` at all** — it only ever existed locally, so the
-Author's Notes entries feature has no remote branch backing it. It is safely in the trunk (and
-the trunk is pushed), but worth knowing the fork's own feature branches are not uniformly backed
-up.
+Author's Notes entries feature has no remote branch backing it. It is safely in the trunk, but
+worth knowing the fork's own feature branches are not uniformly backed up.
+
+> **Correction, 2026-12-20:** the original text here said "the trunk is pushed". It was not.
+> `origin/test/general` was still the pre-cut 2026-05-21 tip, and no remote branch contained
+> `fork-point/2026-07` — the entire post-cut line (2,247 commits) existed only on this Mac for
+> five months. Fixed: the old remote tip was archived as `archive/test-general-2026-05` (pushed),
+> then the trunk was force-pushed (`--force-with-lease`) to `origin/test/general` at `6390ff51b`.
+> `fork-point/2026-07` is now on origin too. **Verify a push with `git ls-remote` rather than
+> recording it from memory.**
 
 ### Still on origin — decide later, not deleted
 
